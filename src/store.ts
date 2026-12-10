@@ -1,0 +1,113 @@
+// Focus sessions: saved on the device, synced through one private GitHub gist
+// (focus-sessions.json), and copied into Log Database [EB] by the Notion sync.
+// Pure TypeScript: the page and scripts/notion-sync.ts both use it.
+
+export const GIST_FILE = 'focus-sessions.json';
+const GIST_DESCRIPTION = 'Focus sessions (private, synced by the Focus timer)';
+const API = 'https://api.github.com';
+
+export interface Session {
+  id: string;
+  block: string;          // Deep Work, Study or Practice
+  start: string;          // ISO time
+  end: string;            // ISO time
+  minutes: number;
+  pageId?: string | null; // the review row in Log Database [EB], once synced
+}
+
+export interface Store {
+  version: 1;
+  sessions: Record<string, Session>;
+}
+
+export const emptyStore = (): Store => ({ version: 1, sessions: {} });
+
+/** Union of both copies. A session never changes after it is saved, except to gain its Notion link. */
+export function merge(a: Store, b: Store): Store {
+  const sessions: Record<string, Session> = { ...a.sessions };
+  Object.values(b.sessions).forEach((s) => {
+    const have = sessions[s.id];
+    sessions[s.id] = have ? { ...have, pageId: have.pageId || s.pageId || null } : s;
+  });
+  return { version: 1, sessions };
+}
+
+export function parse(text: string | null | undefined): Store | null {
+  if (!text) return null;
+  try {
+    const raw = JSON.parse(text);
+    const out = emptyStore();
+    Object.values((raw && raw.sessions) || {}).forEach((s: any) => {
+      if (s && typeof s.id === 'string' && typeof s.start === 'string' && typeof s.minutes === 'number') {
+        out.sessions[s.id] = { block: 'Deep Work', end: s.start, pageId: null, ...s };
+      }
+    });
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- GitHub gist ----------
+export class SyncError extends Error {}
+
+async function gh(token: string, path: string, init: RequestInit = {}) {
+  let res: Response;
+  try {
+    res = await fetch(`${API}${path}`, {
+      ...init,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+    });
+  } catch {
+    throw new SyncError('No connection. Sessions are saved here and sync later.');
+  }
+  if (res.status === 401) throw new SyncError('GitHub rejected the token.');
+  if (res.status === 404) return null;
+  if (!res.ok) throw new SyncError(`GitHub returned ${res.status}.`);
+  return res.json();
+}
+
+export async function findGist(token: string): Promise<string | undefined> {
+  for (let page = 1; page <= 10; page++) {
+    const gists = (await gh(token, `/gists?per_page=100&page=${page}`)) as any[] | null;
+    if (!gists?.length) return undefined;
+    const hit = gists.find((g) => g.files?.[GIST_FILE]);
+    if (hit) return hit.id;
+  }
+  return undefined;
+}
+
+export async function readGist(token: string, id: string): Promise<Store | null> {
+  const gist = await gh(token, `/gists/${id}`);
+  const file = gist?.files?.[GIST_FILE];
+  if (!file) return null;
+  const text = file.truncated ? await (await fetch(file.raw_url)).text() : file.content;
+  return parse(text);
+}
+
+export async function writeGist(token: string, id: string | undefined, store: Store): Promise<string> {
+  const files = { [GIST_FILE]: { content: JSON.stringify(store, null, 1) } };
+  if (id) {
+    await gh(token, `/gists/${id}`, { method: 'PATCH', body: JSON.stringify({ description: GIST_DESCRIPTION, files }) });
+    return id;
+  }
+  const created = await gh(token, '/gists', { method: 'POST', body: JSON.stringify({ description: GIST_DESCRIPTION, public: false, files }) });
+  return created.id as string;
+}
+
+export async function syncStore(token: string, gistId: string | undefined, local: Store) {
+  let id = gistId;
+  let remote = id ? await readGist(token, id) : null;
+  if (!remote) {
+    id = await findGist(token);
+    remote = id ? await readGist(token, id) : null;
+  }
+  const merged = remote ? merge(local, remote) : local;
+  if (!remote || JSON.stringify(merged) !== JSON.stringify(remote)) id = await writeGist(token, id, merged);
+  return { gistId: id!, store: merged };
+}
