@@ -37,7 +37,7 @@ It is separate from Yoga Journey. Sessions save on the device first, sync throug
 
 Without `show=` the page shows habits, tasks, projects and study.
 
-Every hour the **Chart numbers from Notion** action reads those databases (it only reads) and saves the numbers in one private gist, `eb-stats.json`. Each card is read on its own, so a database the connection can't reach leaves only that card empty, and the page names it. The page loads the gist with the GitHub token already saved on the device and keeps the last numbers for when there is no connection.
+Every hour the **Chart numbers from Notion** action reads those databases (it only reads) and saves the numbers in one private gist, `eb-stats.json`. Each card is read on its own. A card whose database the connection can't reach keeps its last numbers, and the page names it under the cards. The page loads the gist with the GitHub token already saved on the device and keeps the last numbers for when there is no connection.
 
 **Refresh** runs that action right away and redraws when it finishes, about a minute. Every other chart embed on the same Notion page redraws with it. It needs a second token, saved once per device under **Set up Refresh to sync Notion**: a fine-grained GitHub token for Ey3Three/focus only, with **Actions: Read and write**. Without it, Refresh reloads the last saved numbers.
 

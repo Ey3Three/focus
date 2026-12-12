@@ -5,7 +5,7 @@
 // Run by .github/workflows/stats-sync.yml, hourly and from the page's Refresh.
 // Locally: NOTION_TOKEN=… GIST_TOKEN=… npm run stats:sync [-- --dry-run]
 import {
-  countByDay, countByWeek, Debt, findStatsGist, IdentityBar, nyDay, ProjectBar, Ratio, readRatio, rosterCounts, shortTrack, Stats, writeStats,
+  countByDay, countByWeek, Debt, findStatsGist, IdentityBar, nyDay, ProjectBar, Ratio, readRatio, readStats, rosterCounts, shortTrack, Stats, writeStats,
 } from '../src/stats';
 
 const TASKS_DS = '173da0eb-6b0e-8112-b9d8-000b070917fd';     // Tasks [EB]
@@ -227,36 +227,38 @@ async function money() {
 async function main() {
   if (!NOTION_TOKEN || (!GIST_TOKEN && !DRY)) throw new Error('Set NOTION_TOKEN and GIST_TOKEN.');
   const today = nyDay(new Date().toISOString());
+  // A section that can't be read this time keeps the numbers it had.
+  const id = GIST_TOKEN ? await findStatsGist(GIST_TOKEN) : undefined;
+  const before = id ? await readStats(GIST_TOKEN, id) : null;
   const missing: string[] = [];
-  async function read<T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> {
+  async function read<T>(label: string, fn: () => Promise<T>, previous: T): Promise<T> {
     try { return await fn(); } catch (err) {
       missing.push(`${label}: ${err instanceof Error ? err.message : err}`);
-      return fallback;
+      return previous;
     }
   }
-  const box = await read('Inbox', () => inboxes(today), { inbox: null as Stats['inbox'], captures: [] as Stats['captures'] });
+  const box = await read('Inbox', () => inboxes(today), { inbox: before?.inbox ?? null, captures: before?.captures ?? [] });
   const stats: Stats = {
     version: 1,
     updated: new Date().toISOString(),
-    habits: await read('Habits', habits, []),
-    tasksByWeek: await read('Tasks', () => tasksByWeek(today), []),
-    projects: await read('Projects', projects, []),
-    study: await read('Study', study, []),
-    identities: await read('Identities', identities, []),
+    habits: await read('Habits', habits, before?.habits ?? []),
+    tasksByWeek: await read('Tasks', () => tasksByWeek(today), before?.tasksByWeek ?? []),
+    projects: await read('Projects', projects, before?.projects ?? []),
+    study: await read('Study', study, before?.study ?? []),
+    identities: await read('Identities', identities, before?.identities ?? []),
     inbox: box.inbox,
     captures: box.captures,
-    closes: await read('Closes', closes, null),
-    intensive: await read('Intensive', intensive, null),
-    money: await read('Money', money, null),
+    closes: await read('Closes', closes, before?.closes ?? null),
+    intensive: await read('Intensive', intensive, before?.intensive ?? null),
+    money: await read('Money', money, before?.money ?? null),
     missing,
   };
-  if (DRY) { console.log(JSON.stringify(stats, null, 1)); return; }
   missing.forEach((m) => console.log(`Not read: ${m}`));
-  const id = await findStatsGist(GIST_TOKEN);
+  if (DRY) { console.log(JSON.stringify(stats, null, 1)); return; }
+  // Nothing readable means the connection reaches none of the EB: leave the saved numbers alone and show red.
+  if (missing.length >= 9) throw new Error('No section could be read. Connect the integration to Dashboard: i3 Brain in Notion.');
   await writeStats(GIST_TOKEN, id, stats);
-  console.log(`Done. Chart numbers ${id ? 'updated' : 'saved to a new private gist'}${missing.length ? `, ${missing.length} section(s) not read` : ''}.`);
-  // Every section failing means the connection reaches nothing: fail the run so it shows red.
-  if (missing.length >= 10) process.exit(1);
+  console.log(`Done. Chart numbers ${id ? 'updated' : 'saved to a new private gist'}${missing.length ? `; ${missing.length} section(s) kept their last numbers` : ''}.`);
 }
 
 main().catch((err) => { console.error(err instanceof Error ? err.message : err); process.exit(1); });
