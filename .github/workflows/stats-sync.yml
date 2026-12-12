@@ -1,0 +1,29 @@
+name: Chart numbers from Notion
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 * * * *' # every hour, twenty minutes after the focus sync
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stats-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Read the Extended Brain and save the chart numbers
+        run: npm run stats:sync
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}

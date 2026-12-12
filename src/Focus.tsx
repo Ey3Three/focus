@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { emptyStore, parse, Session, Store, syncStore } from './store';
+import { savedToken } from './token';
 
 // Pomodoro: 25 minutes of focus, then a 5 minute break. A finished focus
 // round is saved, synced to the gist, and becomes a review row on today's
@@ -30,30 +31,6 @@ function put(key: string, value: unknown) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
 }
 const loadStore = (): Store => { try { return parse(localStorage.getItem(STORE_KEY)) || emptyStore(); } catch { return emptyStore(); } };
-
-/** A GitHub token already saved on this device by the Study app or Yoga Journey (same site). */
-async function savedToken(): Promise<string | null> {
-  const journey = get<{ token?: string }>('yogaJourney.sync.v1', {}).token;
-  if (journey) return journey;
-  try {
-    const dbs = indexedDB.databases ? await indexedDB.databases() : [];
-    if (!dbs.some((d) => d.name === 'study')) return null;
-    return await new Promise((resolve) => {
-      const req = indexedDB.open('study');
-      req.onerror = () => resolve(null);
-      req.onsuccess = () => {
-        const db = req.result;
-        try {
-          const g = db.transaction('kv', 'readonly').objectStore('kv').get('settings');
-          g.onsuccess = () => { db.close(); resolve(g.result?.gistToken || null); };
-          g.onerror = () => { db.close(); resolve(null); };
-        } catch { db.close(); resolve(null); }
-      };
-    });
-  } catch {
-    return null;
-  }
-}
 
 export const Focus: React.FC<{ block: string }> = ({ block }) => {
   const [t, setT] = useState<Timer>(() => {
