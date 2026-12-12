@@ -19,18 +19,29 @@ It is separate from Yoga Journey. Sessions save on the device first, sync throug
 
 ## Charts
 
-`https://ey3three.github.io/focus/?view=stats` shows four charts from my Extended Brain, on any Notion plan:
+`https://ey3three.github.io/focus/?view=stats&show=…` shows cards from my Extended Brain, on any Notion plan. Name the cards a page shows, comma-separated; `show=all` shows every card but money, and money shows only when named.
 
-- **Habits this week:** each active habit in Habit Tracker [EB] against its weekly target, read from its This week formula.
-- **Tasks done per week:** tasks in Tasks [EB] checked done or set to ✅, over the last eight weeks. A task counts in the week of its Calendar day, or of its last edit when it has no Calendar day.
-- **Project progress:** short-term projects in progress in Projects [EB], with the share of their tasks done (trashed tasks left out) and the days left to the due date.
-- **Study by Track:** the Track domains in Domains [EB], read from their Study bar formula.
+| Card | `show=` | From |
+| --- | --- | --- |
+| This week | `week` | tasks done this week and last, habits at target, study sessions, inbox size |
+| Habits this week | `habits` | Habit Tracker [EB], each active habit's This week formula |
+| Tasks done per week | `tasks` | Tasks [EB], checked done or ✅, last eight weeks. A task counts in the week of its Calendar day, or of its last edit when it has none |
+| Project progress | `projects` | Projects [EB], short-term projects in progress: tasks done of tasks live (trashed left out), days to the due date |
+| Study by Track | `study` | Domains [EB], each Track's Study bar formula |
+| Who I am becoming | `identity` | Identity [EB], active identities: project tasks done, habit XP, study this week |
+| Inbox | `inbox` | the Task Inbox and Notes Inbox, by the rules of their views on Deep Work Mode |
+| Captures waiting | `captures` | Notes Inbox notes captured in the last two weeks and still unrouted, by day |
+| Closes waiting | `closes` | Ask Ledger rows with Follow Up Needed |
+| March intensive | `intensive` | the roster page: deposits in (Deposit column ✅), beds assigned on the Bed Board, days to the Intensive project's due date |
+| Debt bosses | `money` | Financial Dashboard: active Debts with % slain, and the newest Daily Snapshot less what is committed for the next 10 days |
 
-`?show=` picks charts for one page, for example `?view=stats&show=habits,study`.
+Without `show=` the page shows habits, tasks, projects and study.
 
-Every hour the **Chart numbers from Notion** action reads those four databases (it only reads) and saves the numbers in one private gist, `eb-stats.json`. The page loads that gist with the GitHub token already saved on the device, and keeps the last numbers for when there is no connection.
+Every hour the **Chart numbers from Notion** action reads those databases (it only reads) and saves the numbers in one private gist, `eb-stats.json`. Each card is read on its own, so a database the connection can't reach leaves only that card empty, and the page names it. The page loads the gist with the GitHub token already saved on the device and keeps the last numbers for when there is no connection.
 
-One-time setup: in Notion, open **Dashboard: i3 Brain**, then **••• → Connections**, and add the same connection the Log Database uses, so it can read Tasks, Projects, Habit Tracker and Domains. Then run **Actions → Chart numbers from Notion → Run workflow** once.
+**Refresh** runs that action right away and redraws when it finishes, about a minute. Every other chart embed on the same Notion page redraws with it. It needs a second token, saved once per device under **Set up Refresh to sync Notion**: a fine-grained GitHub token for Ey3Three/focus only, with **Actions: Read and write**. Without it, Refresh reloads the last saved numbers.
+
+One-time setup: in Notion, open **Dashboard: i3 Brain**, then **••• → Connections**, and add the same connection the Log Database uses, so it can read everything above. Then run **Actions → Chart numbers from Notion → Run workflow** once.
 
 ## Commands
 
