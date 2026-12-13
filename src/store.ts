@@ -136,6 +136,29 @@ export async function writeGist(token: string, id: string | undefined, store: St
   return created.id as string;
 }
 
+export function canonicalStoreEqual(a: Store, b: Store): boolean {
+  if (a.version !== b.version) return false;
+  const aKeys = Object.keys(a.sessions);
+  const bKeys = Object.keys(b.sessions);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b.sessions, key)) return false;
+    const sa = a.sessions[key];
+    const sb = b.sessions[key];
+    if (
+      sa.id !== sb.id
+      || sa.block !== sb.block
+      || sa.start !== sb.start
+      || sa.end !== sb.end
+      || sa.minutes !== sb.minutes
+      || (sa.pageId || null) !== (sb.pageId || null)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function syncStore(token: string, gistId: string | undefined, local: Store) {
   let id = gistId;
   let remote = id ? await readGist(token, id) : null;
@@ -144,6 +167,9 @@ export async function syncStore(token: string, gistId: string | undefined, local
     remote = id ? await readGist(token, id) : null;
   }
   const merged = remote ? merge(local, remote) : local;
-  if (!remote || JSON.stringify(merged) !== JSON.stringify(remote)) id = await writeGist(token, id, merged);
-  return { gistId: id!, store: merged };
+  if (!remote || !canonicalStoreEqual(merged, remote)) {
+    id = await writeGist(token, id, merged);
+  }
+  if (!id) throw new SyncError('GitHub did not return a gist ID.');
+  return { gistId: id, store: merged };
 }

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DayCount, findStatsGist, IdentityBar, nyDay, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, TZ, WeekCount,
 } from './stats';
+import { readJson, readRaw, writeJson } from './storage';
 import { savedToken } from './token';
 
 const CACHE_KEY = 'focus.stats.v1';
@@ -24,13 +25,6 @@ export type Chart = (typeof CHARTS)[number];
 export const DEFAULT_CHARTS: Chart[] = ['habits', 'tasks', 'projects', 'study'];
 
 interface Settings { token?: string; gistId?: string; statsGistId?: string }
-
-function get<T>(key: string, fallback: T): T {
-  try { const v = localStorage.getItem(key); return v ? (JSON.parse(v) as T) : fallback; } catch { return fallback; }
-}
-function put(key: string, value: unknown) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
-}
 
 const todayNY = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
 const shortDate = (day: string) => new Date(`${nyDay(day)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -195,9 +189,9 @@ const Identities: React.FC<{ rows: IdentityBar[] }> = ({ rows }) => (
 );
 
 export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
-  const [stats, setStats] = useState<Stats | null>(() => { try { return parseStats(localStorage.getItem(CACHE_KEY)); } catch { return null; } });
-  const [token, setToken] = useState<string | undefined>(() => get<Settings>(SETTINGS_KEY, {}).token);
-  const [syncToken, setSyncToken] = useState<string | undefined>(() => get<{ token?: string }>(ACTIONS_KEY, {}).token);
+  const [stats, setStats] = useState<Stats | null>(() => parseStats(readRaw(CACHE_KEY)));
+  const [token, setToken] = useState<string | undefined>(() => readJson<Settings>(SETTINGS_KEY, {}).token);
+  const [syncToken, setSyncToken] = useState<string | undefined>(() => readJson<{ token?: string }>(ACTIONS_KEY, {}).token);
   const [found, setFound] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -222,7 +216,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     lastLoadRef.current = Date.now();
     setLoading(true);
     try {
-      let id = get<Settings>(SETTINGS_KEY, {}).statsGistId;
+      let id = readJson<Settings>(SETTINGS_KEY, {}).statsGistId;
       let fresh = id ? await readStats(tok, id) : null;
       if (!fresh) {
         id = await findStatsGist(tok);
@@ -231,9 +225,9 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       if (!mounted.current) return;
       if (fresh && id) {
         setStats(fresh);
-        try { localStorage.setItem(CACHE_KEY, JSON.stringify(fresh)); } catch { /* storage unavailable */ }
-        const latest = get<Settings>(SETTINGS_KEY, {});
-        if (latest.token === tok) put(SETTINGS_KEY, { ...latest, statsGistId: id });
+        writeJson(CACHE_KEY, fresh);
+        const latest = readJson<Settings>(SETTINGS_KEY, {});
+        if (latest.token === tok) writeJson(SETTINGS_KEY, { ...latest, statsGistId: id });
         if (!preserveNote) setNote(null);
         if (announce) statsChannel()?.postMessage({ stats: fresh }); // the other embeds on this Notion page redraw too
       } else if (!preserveNote) {
@@ -281,10 +275,10 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       setNote('Paste a GitHub token before saving.');
       return;
     }
-    const latest = get<Settings>(SETTINGS_KEY, {});
+    const latest = readJson<Settings>(SETTINGS_KEY, {});
     const next: Settings = { ...latest, token: tok };
     if (latest.token !== tok) delete next.statsGistId;
-    put(SETTINGS_KEY, next);
+    writeJson(SETTINGS_KEY, next);
     setToken(tok);
     setEditingToken(false);
     setNote(null);
@@ -295,7 +289,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       setNote('Paste a GitHub Actions token before saving.');
       return;
     }
-    put(ACTIONS_KEY, { token: tok });
+    writeJson(ACTIONS_KEY, { token: tok });
     setSyncToken(tok);
     setSetup(false);
     setNote(null);

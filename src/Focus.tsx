@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { nyDay } from './stats';
 import { emptyStore, merge, parse, Session, Store, SyncError, syncStore } from './store';
+import { readJson, readRaw, writeJson } from './storage';
 import { savedToken } from './token';
 
 // Pomodoro: 25 minutes of focus, then a 5 minute break. A finished focus
@@ -24,22 +25,16 @@ const mmss = (secs: number) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 
-function get<T>(key: string, fallback: T): T {
-  try { const v = localStorage.getItem(key); return v ? (JSON.parse(v) as T) : fallback; } catch { return fallback; }
-}
-function put(key: string, value: unknown) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
-}
-const loadStore = (): Store => { try { return parse(localStorage.getItem(STORE_KEY)) || emptyStore(); } catch { return emptyStore(); } };
+const loadStore = (): Store => parse(readRaw(STORE_KEY)) || emptyStore();
 const readTimer = (block: string): Timer => {
-  const saved = get<Timer>(timerKey(block), { phase: 'focus', endAt: null, left: length('focus'), startedAt: null });
+  const saved = readJson<Timer>(timerKey(block), { phase: 'focus', endAt: null, left: length('focus'), startedAt: null });
   return saved.endAt ? { ...saved, left: Math.max(0, (saved.endAt - Date.now()) / 1000) } : saved;
 };
 
 export const Focus: React.FC<{ block: string }> = ({ block }) => {
   const [t, setT] = useState<Timer>(() => readTimer(block));
   const [todayMin, setTodayMin] = useState(0);
-  const [settings, setSettings] = useState<Settings>(() => get<Settings>(SETTINGS_KEY, {}));
+  const [settings, setSettings] = useState<Settings>(() => readJson<Settings>(SETTINGS_KEY, {}));
   const [found, setFound] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -72,7 +67,7 @@ export const Focus: React.FC<{ block: string }> = ({ block }) => {
   const save = useCallback((next: Timer) => {
     tRef.current = next;
     setT(next);
-    put(timerKey(block), next);
+    writeJson(timerKey(block), next);
   }, [block]);
 
   const refreshToday = useCallback(() => {
@@ -99,7 +94,7 @@ export const Focus: React.FC<{ block: string }> = ({ block }) => {
       } else if (e.key === STORE_KEY) {
         refreshToday();
       } else if (e.key === SETTINGS_KEY) {
-        setSettings(get<Settings>(SETTINGS_KEY, {}));
+        setSettings(readJson<Settings>(SETTINGS_KEY, {}));
       }
     };
     document.addEventListener('visibilitychange', onVisible);
@@ -112,16 +107,16 @@ export const Focus: React.FC<{ block: string }> = ({ block }) => {
 
   const sync = useCallback((override?: Settings) => {
     const task = syncQueue.current.then(async () => {
-      const s = override || get<Settings>(SETTINGS_KEY, {});
+      const s = override || readJson<Settings>(SETTINGS_KEY, {});
       if (!s.token) return;
       try {
         const res = await syncStore(s.token, s.gistId, loadStore());
         const merged = merge(loadStore(), res.store);
-        put(STORE_KEY, merged);
-        const latest = get<Settings>(SETTINGS_KEY, {});
+        writeJson(STORE_KEY, merged);
+        const latest = readJson<Settings>(SETTINGS_KEY, {});
         if (latest.token === s.token) {
           const next: Settings = { ...latest, gistId: res.gistId };
-          put(SETTINGS_KEY, next);
+          writeJson(SETTINGS_KEY, next);
           if (mounted.current) setSettings(next);
         }
         if (mounted.current) {
@@ -170,7 +165,7 @@ export const Focus: React.FC<{ block: string }> = ({ block }) => {
       if (!store.sessions[id]) {
         const session: Session = { id, block, start, end, minutes: FOCUS_MIN, pageId: null };
         store.sessions[id] = session;
-        put(STORE_KEY, store);
+        writeJson(STORE_KEY, store);
       }
       save({ phase: 'break', endAt: null, left: length('break'), startedAt: null });
       refreshToday();
@@ -224,10 +219,10 @@ export const Focus: React.FC<{ block: string }> = ({ block }) => {
       setSyncError('Paste a GitHub token before saving.');
       return;
     }
-    const latest = get<Settings>(SETTINGS_KEY, {});
+    const latest = readJson<Settings>(SETTINGS_KEY, {});
     const next: Settings = { ...latest, token: tok };
     if (latest.token !== tok) delete next.gistId;
-    put(SETTINGS_KEY, next);
+    writeJson(SETTINGS_KEY, next);
     setSettings(next);
     setEditingToken(false);
     setSyncError(null);
@@ -235,11 +230,11 @@ export const Focus: React.FC<{ block: string }> = ({ block }) => {
   };
 
   const disconnect = () => {
-    const latest = get<Settings>(SETTINGS_KEY, {});
+    const latest = readJson<Settings>(SETTINGS_KEY, {});
     const next: Settings = { ...latest };
     delete next.token;
     delete next.gistId;
-    put(SETTINGS_KEY, next);
+    writeJson(SETTINGS_KEY, next);
     setSettings(next);
     setEditingToken(false);
     setSyncError(null);

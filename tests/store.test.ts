@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { emptyStore, GIST_FILE, merge, parse, readGist, SyncError, syncStore, writeGist } from '../src/store';
+import { canonicalStoreEqual, emptyStore, GIST_FILE, merge, parse, readGist, SyncError, syncStore, writeGist } from '../src/store';
 
 const s = (id: string, pageId: string | null = null) => ({ id, block: 'Study', start: '2026-12-09T20:00:00.000Z', end: '2026-12-09T20:25:00.000Z', minutes: 25, pageId });
 
@@ -79,5 +79,56 @@ describe('focus store', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('Not Found', { status: 404 })));
     await expect(writeGist('tok', 'gid', emptyStore())).rejects.toThrow(SyncError);
     await expect(writeGist('tok', undefined, emptyStore())).rejects.toThrow(SyncError);
+  });
+
+  it('compares stores canonically independent of session key order and null/undefined pageId', () => {
+    const a = emptyStore();
+    a.sessions.first = s('first', null);
+    a.sessions.second = { id: 'second', block: 'Study', start: '2026-12-09T20:00:00.000Z', end: '2026-12-09T20:25:00.000Z', minutes: 25 };
+
+    const b = emptyStore();
+    b.sessions.second = s('second', null);
+    b.sessions.first = s('first', null);
+
+    expect(canonicalStoreEqual(a, b)).toBe(true);
+
+    b.sessions.first = s('first', 'notion-page-1');
+    expect(canonicalStoreEqual(a, b)).toBe(false);
+  });
+
+  it('does not PATCH when local and remote have the same sessions in different key orders', async () => {
+    const remote = emptyStore();
+    remote.sessions.a = s('a');
+    remote.sessions.b = s('b');
+
+    const localReversed = emptyStore();
+    localReversed.sessions.b = s('b');
+    localReversed.sessions.a = s('a');
+
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => jsonResponse({
+      files: { [GIST_FILE]: { truncated: false, content: JSON.stringify(remote) } },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await syncStore('tok', 'gid', localReversed);
+    expect(res.gistId).toBe('gid');
+    expect(Object.keys(res.store.sessions).sort()).toEqual(['a', 'b']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBeUndefined();
+
+    // Even when local has only a subset ({ b }) so merge puts b before a, no redundant PATCH happens.
+    fetchMock.mockClear();
+    const localSubset = emptyStore();
+    localSubset.sessions.b = s('b');
+    await syncStore('tok', 'gid', localSubset);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Adding a genuinely new session DOES trigger a PATCH.
+    fetchMock.mockClear();
+    const localWithNew = emptyStore();
+    localWithNew.sessions.c = s('c');
+    await syncStore('tok', 'gid', localWithNew);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PATCH');
   });
 });

@@ -25,6 +25,6 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Make today's daily log in Log Database [EB]
-        run: npx tsx scripts/daily-log.ts
+        run: npm run daily:log
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}

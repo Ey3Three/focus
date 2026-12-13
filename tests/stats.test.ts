@@ -16,8 +16,14 @@ describe('stats', () => {
     expect(readRatio('●●○○○  2/5')).toEqual({ done: 2, target: 5 });
     expect(readRatio('▰▰▰▱  3/4')).toEqual({ done: 3, target: 4 });
     expect(readRatio('●●●●●●●  9/7')).toEqual({ done: 9, target: 7 });
+    expect(readRatio('●●●  3/3 ✅')).toEqual({ done: 3, target: 3 });
+    expect(readRatio('●●○○○  2/5   ')).toEqual({ done: 2, target: 5 });
+    expect(readRatio('▰▱▱  1 / 3 🔥 streak')).toEqual({ done: 1, target: 3 });
+    expect(readRatio('●●○○○  2/5 this week')).toEqual({ done: 2, target: 5 });
     expect(readRatio('4 this week (set a target)')).toEqual({ done: 4, target: null });
     expect(readRatio('')).toEqual({ done: 0, target: null });
+    expect(readRatio(null)).toEqual({ done: 0, target: null });
+    expect(readRatio(undefined)).toEqual({ done: 0, target: null });
   });
   it('shortens Track names', () => {
     expect(shortTrack('Track 1 · The Head — Anatomy, Biomechanics + Sequencing (Jason Crandell)')).toBe('Track 1 · The Head');

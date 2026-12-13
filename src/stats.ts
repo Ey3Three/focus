@@ -33,10 +33,10 @@ export interface Stats {
   missing: string[];        // sections the last sync could not read, with the reason
 }
 
-/** "●●○○○  2/5" or "▰▱▱  1/3" → { done: 2, target: 5 }; "4 this week (set a target)" → { done: 4, target: null }. */
+/** "●●○○○  2/5" or "▰▱▱  1/3 ✅" → { done: 2, target: 5 }; "4 this week (set a target)" → { done: 4, target: null }. */
 export function readRatio(text: string | null | undefined): { done: number; target: number | null } {
   const s = String(text || '');
-  const pair = s.match(/(\d+)\s*\/\s*(\d+)\s*$/);
+  const pair = s.match(/(?:^|[^\d/])(\d+)\s*\/\s*(\d+)(?!\s*\/|\d)/);
   if (pair) return { done: Number(pair[1]), target: Number(pair[2]) };
   const lone = s.match(/^\s*(\d+)/);
   return { done: lone ? Number(lone[1]) : 0, target: null };
@@ -285,6 +285,12 @@ async function actions(token: string, path: string, init: RequestInit = {}) {
   return res.status === 204 ? null : res.json();
 }
 
+interface WorkflowRun {
+  id?: number | string;
+  status?: string;
+  conclusion?: string | null;
+}
+
 /**
  * Starts the "Chart numbers from Notion" action and waits for it to finish.
  * `tick` gets the seconds waited so far. Resolves true when the run succeeded.
@@ -307,8 +313,8 @@ export async function runSync(
     tick(secs);
     if (secs > timeoutSecs) throw new StatsError('The sync is taking longer than usual. The numbers update when it finishes.');
     const res = await actions(token, `/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=5`, { signal });
-    const runs: any[] = res?.workflow_runs || [];
-    const run = trackedId !== null
+    const runs: WorkflowRun[] = Array.isArray(res?.workflow_runs) ? res.workflow_runs : [];
+    const run: WorkflowRun | undefined = trackedId !== null
       ? runs.find((r) => Number(r.id) === trackedId)
       : runs.find((r) => Number(r.id) > lastId);
     if (run && trackedId === null) trackedId = Number(run.id);

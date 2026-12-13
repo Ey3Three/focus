@@ -8,7 +8,8 @@
     "test": "vitest run",
     "lint": "tsc --noEmit",
     "notion:sync": "tsx scripts/notion-sync.ts",
-    "stats:sync": "tsx scripts/stats-sync.ts"
+    "stats:sync": "tsx scripts/stats-sync.ts",
+    "daily:log": "tsx scripts/daily-log.ts"
   },
   "dependencies": {
     "react": "19.1.0",
