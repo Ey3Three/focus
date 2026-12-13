@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  countByDay, countByWeek, mondayOf, nyDay, parseStats, readRatio, readStats, rosterCounts, runSync, shortTrack, slain,
-  STATS_FILE, StatsError, writeStats,
+  countByDay, countByWeek, MONEY_FILE, mondayOf, nyDay, parseStats, readRatio, readStats, rosterCounts, runSync, shortTrack, slain,
+  STATS_FILE, Stats, StatsError, stripMoney, writeMoneyStats, writeStats,
 } from '../src/stats';
 
 const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -144,6 +144,63 @@ describe('stats', () => {
     expect(ok).toBe(true);
     expect(ticks).toHaveLength(3);
     expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it('strips money without mutating input while preserving every other section', () => {
+    const full: Stats = {
+      version: 1,
+      updated: '2026-12-13T15:00:00.000Z',
+      habits: [{ name: 'Meditate', done: 4, target: 5 }],
+      tasksByWeek: [{ week: '2026-12-07', done: 12 }],
+      projects: [{ name: 'Focus', done: 3, live: 5, due: '2026-12-31' }],
+      study: [{ name: 'Track 1 · The Head', done: 2, target: 3 }],
+      identities: [{ name: 'Builder', tasksDone: 3, tasksLive: 5, habitXp: 400, study7d: 2 }],
+      inbox: { tasks: 1, notes: 2 },
+      captures: [{ day: '2026-12-13', count: 2 }],
+      closes: { waiting: 1, oldest: '2026-12-01', names: ['Alex'] },
+      intensive: { deposits: 2, bedsTaken: 2, beds: 3, start: '2027-03-01' },
+      money: {
+        debts: [{ name: 'Card', balance: 450, start: 1000 }],
+        bank: 3200,
+        committed: 900,
+        day: '2026-12-13',
+      },
+      missing: ['None'],
+    };
+    const snapshot = structuredClone(full);
+    const stripped = stripMoney(full);
+
+    expect(stripped).not.toBe(full);
+    expect(stripped.money).toBeNull();
+    expect(stripped).toEqual({ ...snapshot, money: null });
+    expect(full).toEqual(snapshot);
+    expect(full.money).toEqual(snapshot.money);
+  });
+
+  it('writes isolated financial stats to a dedicated gist via writeMoneyStats', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ id: 'money-gid' }));
+    vi.stubGlobal('fetch', fetchMock);
+    const money: Stats['money'] = {
+      debts: [{ name: 'Card', balance: 250, start: 1000 }],
+      bank: 1500,
+      committed: 400,
+      day: '2026-12-13',
+    };
+
+    await writeMoneyStats('tok', 'money-gid', money, '2026-12-13T15:00:00.000Z');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.github.com/gists/money-gid');
+    expect(init?.method).toBe('PATCH');
+    const body = JSON.parse(String(init?.body));
+    expect(JSON.parse(body.files[MONEY_FILE].content)).toEqual({
+      version: 1,
+      updated: '2026-12-13T15:00:00.000Z',
+      money,
+    });
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Not Found', { status: 404 })));
+    await expect(writeMoneyStats('tok', 'money-gid', money, '2026-12-13T15:00:00.000Z')).rejects.toThrow(StatsError);
   });
 
   it('aborts runSync immediately when AbortSignal fires', async () => {

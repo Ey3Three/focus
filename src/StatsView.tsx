@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  DayCount, findStatsGist, IdentityBar, nyDay, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, TZ, WeekCount,
+  DayCount, findStatsGist, IdentityBar, nyDay, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, stripMoney, TZ, WeekCount,
 } from './stats';
 import { readJson, readRaw, writeJson } from './storage';
 import { savedToken } from './token';
@@ -189,7 +189,14 @@ const Identities: React.FC<{ rows: IdentityBar[] }> = ({ rows }) => (
 );
 
 export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
-  const [stats, setStats] = useState<Stats | null>(() => parseStats(readRaw(CACHE_KEY)));
+  const showMoney = show.includes('money');
+  const [stats, setStats] = useState<Stats | null>(() => {
+    const cached = parseStats(readRaw(CACHE_KEY));
+    if (!cached) return null;
+    const safe = stripMoney(cached);
+    if (cached.money !== null) writeJson(CACHE_KEY, safe);
+    return safe;
+  });
   const [token, setToken] = useState<string | undefined>(() => readJson<Settings>(SETTINGS_KEY, {}).token);
   const [syncToken, setSyncToken] = useState<string | undefined>(() => readJson<{ token?: string }>(ACTIONS_KEY, {}).token);
   const [found, setFound] = useState<string | null>(null);
@@ -212,6 +219,10 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!showMoney) setStats((prev) => (prev?.money ? stripMoney(prev) : prev));
+  }, [showMoney]);
+
   const load = useCallback(async (tok: string, announce = false, preserveNote = false) => {
     lastLoadRef.current = Date.now();
     setLoading(true);
@@ -224,12 +235,13 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       }
       if (!mounted.current) return;
       if (fresh && id) {
-        setStats(fresh);
-        writeJson(CACHE_KEY, fresh);
+        const safe = stripMoney(fresh);
+        setStats(showMoney ? fresh : safe);
+        writeJson(CACHE_KEY, safe);
         const latest = readJson<Settings>(SETTINGS_KEY, {});
         if (latest.token === tok) writeJson(SETTINGS_KEY, { ...latest, statsGistId: id });
         if (!preserveNote) setNote(null);
-        if (announce) statsChannel()?.postMessage({ stats: fresh }); // the other embeds on this Notion page redraw too
+        if (announce) statsChannel()?.postMessage({ stats: safe }); // the other embeds on this Notion page redraw too
       } else if (!preserveNote) {
         setNote('No chart numbers yet. They show up after the first Notion stats sync runs.');
       }
@@ -241,7 +253,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     } finally {
       if (mounted.current) setLoading(false);
     }
-  }, []);
+  }, [showMoney]);
 
   useEffect(() => {
     if (token) load(token);
@@ -257,9 +269,19 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       }
     };
     const heard = (e: MessageEvent) => {
-      const fresh = e.data?.stats ? parseStats(JSON.stringify(e.data.stats)) : null;
-      if (fresh) { lastLoadRef.current = Date.now(); setStats(fresh); }
-      else if (token) load(token);
+      const parsed = e.data?.stats ? parseStats(JSON.stringify(e.data.stats)) : null;
+      if (parsed) {
+        const safe = stripMoney(parsed);
+        lastLoadRef.current = Date.now();
+        if (showMoney) {
+          setStats((prev) => ({ ...safe, money: prev?.money ?? null }));
+          if (token) load(token);
+        } else {
+          setStats(safe);
+        }
+      } else if (token) {
+        load(token);
+      }
     };
     ch?.addEventListener('message', heard);
     document.addEventListener('visibilitychange', again);
@@ -267,7 +289,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       document.removeEventListener('visibilitychange', again);
       ch?.removeEventListener('message', heard);
     };
-  }, [token, load]);
+  }, [token, load, showMoney]);
 
   const connect = (value: string) => {
     const tok = value.trim();
