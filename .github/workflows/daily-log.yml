@@ -3,14 +3,20 @@ name: Make today's daily log
 on:
   workflow_dispatch:
   schedule:
-    - cron: '7 5 * * *' # 12:07 am New York time in winter, 1:07 am in summer
+    - cron: '7 4 * * *' # 12:07 am New York time during daylight saving (EDT)
+    - cron: '7 5 * * *' # 12:07 am New York time during standard time (EST)
 
 permissions:
   contents: read
 
+concurrency:
+  group: daily-log
+  cancel-in-progress: false
+
 jobs:
   log:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -19,6 +25,6 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Make today's daily log in Log Database [EB]
-        run: npx tsx scripts/daily-log.ts
+        run: npm run daily:log
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}

@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  DayCount, findStatsGist, IdentityBar, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, TZ, WeekCount,
+  DayCount, findStatsGist, IdentityBar, nyDay, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, TZ, WeekCount,
 } from './stats';
+import { readJson, readRaw, writeJson } from './storage';
 import { savedToken } from './token';
 
 const CACHE_KEY = 'focus.stats.v1';
+const VISIBILITY_COOLDOWN_MS = 30_000;
 let channel: BroadcastChannel | null = null;
 function statsChannel(): BroadcastChannel | null {
   if (!channel) { try { channel = new BroadcastChannel('eb-stats'); } catch { channel = null; } }
@@ -24,17 +26,14 @@ export const DEFAULT_CHARTS: Chart[] = ['habits', 'tasks', 'projects', 'study'];
 
 interface Settings { token?: string; gistId?: string; statsGistId?: string }
 
-function get<T>(key: string, fallback: T): T {
-  try { const v = localStorage.getItem(key); return v ? (JSON.parse(v) as T) : fallback; } catch { return fallback; }
-}
-function put(key: string, value: unknown) {
-  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
-}
-
 const todayNY = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
-const shortDate = (day: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const daysUntil = (day: string) => Math.round((Date.parse(`${day}T12:00:00Z`) - Date.parse(`${todayNY()}T12:00:00Z`)) / 86400000);
-const dollars = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+const shortDate = (day: string) => new Date(`${nyDay(day)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const daysUntil = (day: string) => Math.round((Date.parse(`${nyDay(day)}T12:00:00Z`) - Date.parse(`${todayNY()}T12:00:00Z`)) / 86400000);
+const pluralDays = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
+const dollars = (n: number) => {
+  const rounded = Math.round(n) || 0;
+  return rounded < 0 ? `-$${Math.abs(rounded).toLocaleString('en-US')}` : `$${rounded.toLocaleString('en-US')}`;
+};
 
 const Card: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
   <section className="bg-white/[0.04] border border-white/10 rounded-2xl p-4">
@@ -43,11 +42,21 @@ const Card: React.FC<{ title: string; children: React.ReactNode }> = ({ title, c
   </section>
 );
 const Empty: React.FC<{ children: React.ReactNode }> = ({ children }) => <p className="text-sm text-zinc-400">{children}</p>;
-const Bar: React.FC<{ pct: number }> = ({ pct }) => (
-  <div className="h-2 bg-white/10 rounded-full overflow-hidden">
-    <div className="h-full rounded-full" style={{ width: `${Math.max(0, Math.min(100, pct))}%`, background: RED }} />
-  </div>
-);
+const Bar: React.FC<{ pct: number; label?: string }> = ({ pct, label }) => {
+  const clamped = Math.max(0, Math.min(100, pct));
+  return (
+    <div
+      className="h-2 bg-white/10 rounded-full overflow-hidden"
+      role="progressbar"
+      aria-label={label}
+      aria-valuenow={Math.round(clamped)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
+      <div className="h-full rounded-full" style={{ width: `${clamped}%`, background: RED }} />
+    </div>
+  );
+};
 const Big: React.FC<{ value: React.ReactNode; label: string }> = ({ value, label }) => (
   <div className="flex-1 min-w-0">
     <div className="text-3xl font-extrabold tracking-tight num">{value}</div>
@@ -55,21 +64,27 @@ const Big: React.FC<{ value: React.ReactNode; label: string }> = ({ value, label
   </div>
 );
 
-/** One row per habit or Track: a dot for each time it counts toward the weekly target. */
+/** One row per habit or Track: a dot for each time it counts toward the weekly target, or a bar when target > 14. */
 const Dots: React.FC<{ rows: Ratio[]; unit: string }> = ({ rows, unit }) => (
   <ul className="space-y-2.5">
-    {rows.map((r) => {
+    {rows.map((r, idx) => {
       const target = r.target || 0;
       const met = target > 0 && r.done >= target;
       return (
-        <li key={r.name} className="flex items-center gap-3">
+        <li key={`${r.name}-${idx}`} className="flex items-center gap-3">
           <span className="flex-1 min-w-0 text-sm text-zinc-200 truncate" title={r.name}>{r.name}</span>
           {target > 0 && (
-            <span className="flex gap-1 shrink-0" aria-hidden>
-              {Array.from({ length: target }, (_, i) => (
-                <span key={i} className="w-3 h-3 rounded-full" style={i < r.done ? { background: RED } : { border: '1.5px solid rgba(255,255,255,0.25)' }} />
-              ))}
-            </span>
+            target > 14 ? (
+              <div className="w-24 shrink-0">
+                <Bar pct={(100 * r.done) / target} label={`${r.name}: ${r.done} of ${target}`} />
+              </div>
+            ) : (
+              <span className="flex gap-1 shrink-0" aria-hidden="true">
+                {Array.from({ length: target }, (_, i) => (
+                  <span key={i} className="w-3 h-3 rounded-full" style={i < r.done ? { background: RED } : { border: '1.5px solid rgba(255,255,255,0.25)' }} />
+                ))}
+              </span>
+            )
           )}
           <span className={`num text-sm w-14 text-right shrink-0 ${met ? 'text-white font-bold' : 'text-zinc-400'}`}>
             {target > 0 ? `${r.done}/${target}` : `${r.done} ${unit}`}
@@ -88,15 +103,17 @@ const Columns: React.FC<{ values: number[]; labels: string[]; label: (i: number)
     <div>
       <div className={`flex items-end gap-1.5 ${height}`} role="img" aria-label={values.map((v, i) => `${label(i)}: ${v}`).join(', ')}>
         {values.map((v, i) => (
-          <div key={i} className="flex-1 h-full flex flex-col justify-end items-center gap-1">
-            <span className={`num text-xs ${i === last ? 'text-white font-bold' : 'text-zinc-400'}`}>{v || ''}</span>
-            <div className="w-full rounded-t-md" style={{ height: `${Math.max(2, (100 * v) / max)}%`, background: i === last ? RED : 'rgba(255,255,255,0.22)' }} />
+          <div key={i} className="flex-1 h-full flex flex-col items-center gap-1">
+            <span className={`num text-xs leading-none h-3.5 shrink-0 ${i === last ? 'text-white font-bold' : 'text-zinc-400'}`}>{v || ''}</span>
+            <div className="w-full flex-1 flex items-end">
+              <div className="w-full rounded-t-md" style={{ height: `${Math.max(2, (100 * v) / max)}%`, background: i === last ? RED : 'rgba(255,255,255,0.22)' }} />
+            </div>
           </div>
         ))}
       </div>
       <div className="flex gap-1.5 mt-1.5">
         {labels.map((l, i) => (
-          <span key={i} className={`flex-1 text-center text-[10px] num ${i === last ? 'text-white' : 'text-zinc-500'}`}>{l}</span>
+          <span key={i} className={`flex-1 text-center text-[10px] num ${i === last ? 'text-white' : 'text-zinc-400'}`}>{l}</span>
         ))}
       </div>
     </div>
@@ -123,25 +140,27 @@ const Captures: React.FC<{ days: DayCount[]; total: number }> = ({ days, total }
       labels={days.map((d, i) => (i === days.length - 1 ? 'Today' : i % 2 === 1 ? '' : shortDate(d.day)))}
       label={(i) => `Captured ${shortDate(days[i].day)}, still unrouted`}
     />
-    <div className="text-xs text-zinc-500 mt-2">Captured in the last two weeks and still unrouted, by day.</div>
+    <div className="text-xs text-zinc-400 mt-2">Captured in the last two weeks and still unrouted, by day.</div>
   </div>
 );
 
 const Projects: React.FC<{ rows: ProjectBar[] }> = ({ rows }) => (
   <ul className="space-y-3.5">
-    {rows.map((p) => {
+    {rows.map((p, idx) => {
       const pct = p.live ? Math.round((100 * p.done) / p.live) : 0;
       const left = p.due ? daysUntil(p.due) : null;
+      const dueText = p.due && left !== null
+        ? ` · due ${shortDate(p.due)} · ${left === 0 ? 'due today' : left > 0 ? `${pluralDays(left)} left` : `${pluralDays(-left)} past`}`
+        : '';
       return (
-        <li key={p.name}>
+        <li key={`${p.name}-${idx}`}>
           <div className="flex items-baseline justify-between gap-3 mb-1.5">
             <span className="text-sm text-zinc-200 truncate" title={p.name}>{p.name}</span>
             <span className="num text-sm font-bold shrink-0">{pct}%</span>
           </div>
-          <Bar pct={pct} />
+          <Bar pct={pct} label={`${p.name}: ${pct}% complete`} />
           <div className="num text-xs text-zinc-400 mt-1">
-            {p.done} of {p.live} tasks done
-            {p.due && left !== null ? ` · due ${shortDate(p.due)} · ${left >= 0 ? `${left} days left` : `${-left} days past`}` : ''}
+            {p.done} of {p.live} tasks done{dueText}
           </div>
         </li>
       );
@@ -151,15 +170,15 @@ const Projects: React.FC<{ rows: ProjectBar[] }> = ({ rows }) => (
 
 const Identities: React.FC<{ rows: IdentityBar[] }> = ({ rows }) => (
   <ul className="space-y-3.5">
-    {rows.map((r) => {
+    {rows.map((r, idx) => {
       const pct = r.tasksLive ? Math.round((100 * r.tasksDone) / r.tasksLive) : 0;
       return (
-        <li key={r.name}>
+        <li key={`${r.name}-${idx}`}>
           <div className="flex items-baseline justify-between gap-3 mb-1.5">
             <span className="text-sm font-bold text-zinc-100">{r.name}</span>
             <span className="num text-xs text-zinc-400 shrink-0">{r.habitXp.toLocaleString('en-US')} XP</span>
           </div>
-          <Bar pct={pct} />
+          <Bar pct={pct} label={`${r.name}: ${pct}% of project tasks`} />
           <div className="num text-xs text-zinc-400 mt-1">
             {pct}% of project tasks · {r.study7d} study this week
           </div>
@@ -170,52 +189,76 @@ const Identities: React.FC<{ rows: IdentityBar[] }> = ({ rows }) => (
 );
 
 export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
-  const [stats, setStats] = useState<Stats | null>(() => { try { return parseStats(localStorage.getItem(CACHE_KEY)); } catch { return null; } });
-  const [token, setToken] = useState<string | undefined>(() => get<Settings>(SETTINGS_KEY, {}).token);
-  const [syncToken, setSyncToken] = useState<string | undefined>(() => get<{ token?: string }>(ACTIONS_KEY, {}).token);
+  const [stats, setStats] = useState<Stats | null>(() => parseStats(readRaw(CACHE_KEY)));
+  const [token, setToken] = useState<string | undefined>(() => readJson<Settings>(SETTINGS_KEY, {}).token);
+  const [syncToken, setSyncToken] = useState<string | undefined>(() => readJson<{ token?: string }>(ACTIONS_KEY, {}).token);
   const [found, setFound] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState<number | null>(null);
   const [setup, setSetup] = useState(false);
+  const [editingToken, setEditingToken] = useState(false);
 
-  const load = useCallback(async (tok: string, announce = false) => {
+  const lastLoadRef = useRef(0);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      syncAbortRef.current?.abort();
+      syncAbortRef.current = null;
+    };
+  }, []);
+
+  const load = useCallback(async (tok: string, announce = false, preserveNote = false) => {
+    lastLoadRef.current = Date.now();
     setLoading(true);
     try {
-      let id = get<Settings>(SETTINGS_KEY, {}).statsGistId;
+      let id = readJson<Settings>(SETTINGS_KEY, {}).statsGistId;
       let fresh = id ? await readStats(tok, id) : null;
       if (!fresh) {
         id = await findStatsGist(tok);
         fresh = id ? await readStats(tok, id) : null;
       }
+      if (!mounted.current) return;
       if (fresh && id) {
         setStats(fresh);
-        try { localStorage.setItem(CACHE_KEY, JSON.stringify(fresh)); } catch { /* storage unavailable */ }
-        put(SETTINGS_KEY, { ...get<Settings>(SETTINGS_KEY, {}), statsGistId: id });
-        setNote(null);
+        writeJson(CACHE_KEY, fresh);
+        const latest = readJson<Settings>(SETTINGS_KEY, {});
+        if (latest.token === tok) writeJson(SETTINGS_KEY, { ...latest, statsGistId: id });
+        if (!preserveNote) setNote(null);
         if (announce) statsChannel()?.postMessage({ stats: fresh }); // the other embeds on this Notion page redraw too
-      } else {
+      } else if (!preserveNote) {
         setNote('No chart numbers yet. They show up after the first Notion stats sync runs.');
       }
     } catch (err) {
-      setNote(err instanceof StatsError ? err.message : 'Could not load the numbers. Showing the last ones saved here.');
+      if (!mounted.current) return;
+      if (!preserveNote) {
+        setNote(err instanceof StatsError ? err.message : 'Could not load the numbers. Showing the last ones saved here.');
+      }
     } finally {
-      setLoading(false);
+      if (mounted.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (token) load(token);
-    else savedToken().then(setFound);
+    else savedToken().then((tok) => { if (mounted.current) setFound(tok); });
   }, [token, load]);
 
-  // Fresh numbers when the page comes back to the screen, and new numbers from another embed on the page.
+  // Fresh numbers when the page comes back to the screen (throttled), and new numbers from another embed on the page.
   useEffect(() => {
     const ch = statsChannel();
-    const again = () => { if (document.visibilityState === 'visible' && token) load(token); };
+    const again = () => {
+      if (document.visibilityState === 'visible' && token && Date.now() - lastLoadRef.current >= VISIBILITY_COOLDOWN_MS) {
+        load(token);
+      }
+    };
     const heard = (e: MessageEvent) => {
       const fresh = e.data?.stats ? parseStats(JSON.stringify(e.data.stats)) : null;
-      if (fresh) setStats(fresh);
+      if (fresh) { lastLoadRef.current = Date.now(); setStats(fresh); }
       else if (token) load(token);
     };
     ch?.addEventListener('message', heard);
@@ -228,29 +271,53 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
 
   const connect = (value: string) => {
     const tok = value.trim();
-    put(SETTINGS_KEY, { ...get<Settings>(SETTINGS_KEY, {}), token: tok });
+    if (!tok) {
+      setNote('Paste a GitHub token before saving.');
+      return;
+    }
+    const latest = readJson<Settings>(SETTINGS_KEY, {});
+    const next: Settings = { ...latest, token: tok };
+    if (latest.token !== tok) delete next.statsGistId;
+    writeJson(SETTINGS_KEY, next);
     setToken(tok);
+    setEditingToken(false);
+    setNote(null);
   };
   const saveSyncToken = (value: string) => {
     const tok = value.trim();
-    put(ACTIONS_KEY, { token: tok });
+    if (!tok) {
+      setNote('Paste a GitHub Actions token before saving.');
+      return;
+    }
+    writeJson(ACTIONS_KEY, { token: tok });
     setSyncToken(tok);
     setSetup(false);
+    setNote(null);
   };
 
   const refresh = async () => {
     if (!token) return;
     if (!syncToken) { load(token); return; }
+    syncAbortRef.current?.abort();
+    const controller = new AbortController();
+    syncAbortRef.current = controller;
     setNote(null);
     setSyncing(0);
     try {
-      const ok = await runSync(syncToken, setSyncing);
-      if (!ok) setNote('The sync ran into a problem reading Notion. The last numbers stay up. GitHub → Ey3Three/focus → Actions shows why.');
-      await load(token, true);
+      const ok = await runSync(syncToken, (secs) => { if (mounted.current) setSyncing(secs); }, 240, controller.signal);
+      if (!mounted.current || controller.signal.aborted) return;
+      if (!ok) {
+        setNote('The sync ran into a problem reading Notion. The last numbers stay up. GitHub → Ey3Three/focus → Actions shows why.');
+        await load(token, true, true);
+      } else {
+        await load(token, true);
+      }
     } catch (err) {
+      if (!mounted.current || controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
       setNote(err instanceof StatsError ? err.message : 'Could not start the sync.');
     } finally {
-      setSyncing(null);
+      if (syncAbortRef.current === controller) syncAbortRef.current = null;
+      if (mounted.current) setSyncing(null);
     }
   };
 
@@ -292,7 +359,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
               <>
                 <div className="flex gap-4">
                   <Big value={stats.closes.waiting} label="people marked for follow up" />
-                  {stats.closes.oldest && <Big value={`${-daysUntil(stats.closes.oldest)}d`} label={`since the oldest ask, ${shortDate(stats.closes.oldest)}`} />}
+                  {stats.closes.oldest && <Big value={`${Math.max(0, -daysUntil(stats.closes.oldest))}d`} label={`since the oldest ask, ${shortDate(stats.closes.oldest)}`} />}
                 </div>
                 {stats.closes.names.length > 0 && <div className="text-sm text-zinc-300 mt-3">{stats.closes.names.slice(0, 6).join(' · ')}{stats.closes.names.length > 6 ? ` · +${stats.closes.names.length - 6}` : ''}</div>}
               </>
@@ -301,6 +368,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
         );
       case 'intensive': {
         const i = stats.intensive;
+        const startDelta = i?.start ? daysUntil(i.start) : null;
         return (
           <Card key={c} title="March intensive">
             {i ? (
@@ -308,9 +376,15 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
                 <div className="flex gap-4 mb-3">
                   <Big value={i.deposits} label="deposits in" />
                   <Big value={`${i.bedsTaken}/${i.beds}`} label="beds assigned" />
-                  {i.start && <Big value={daysUntil(i.start)} label={`days to ${shortDate(i.start)}`} />}
+                  {i.start && startDelta !== null && (
+                    startDelta > 0
+                      ? <Big value={startDelta} label={`${startDelta === 1 ? 'day' : 'days'} to ${shortDate(i.start)}`} />
+                      : startDelta === 0
+                        ? <Big value="Today" label={`starts ${shortDate(i.start)}`} />
+                        : <Big value={`${-startDelta}d`} label={`since ${shortDate(i.start)}`} />
+                  )}
                 </div>
-                <Bar pct={(100 * i.bedsTaken) / Math.max(1, i.beds)} />
+                <Bar pct={(100 * i.bedsTaken) / Math.max(1, i.beds)} label={`Beds assigned: ${i.bedsTaken} of ${i.beds}`} />
                 <div className="num text-xs text-zinc-400 mt-1">{Math.max(0, i.beds - i.bedsTaken)} beds open</div>
               </>
             ) : <Empty>The roster page could not be read.</Empty>}
@@ -324,13 +398,13 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
             {m ? (
               <>
                 <ul className="space-y-3.5">
-                  {m.debts.map((d) => (
-                    <li key={d.name}>
+                  {m.debts.map((d, idx) => (
+                    <li key={`${d.name}-${idx}`}>
                       <div className="flex items-baseline justify-between gap-3 mb-1.5">
                         <span className="text-sm font-bold text-zinc-100">{d.name}</span>
                         <span className="num text-sm shrink-0">{Math.round(100 * slain(d))}% slain</span>
                       </div>
-                      <Bar pct={100 * slain(d)} />
+                      <Bar pct={100 * slain(d)} label={`${d.name}: ${Math.round(100 * slain(d))}% slain`} />
                       <div className="num text-xs text-zinc-400 mt-1">{dollars(d.balance)} left of {dollars(d.start)}</div>
                     </li>
                   ))}
@@ -348,14 +422,15 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       case 'week': {
         const thisWeek = stats.tasksByWeek[stats.tasksByWeek.length - 1]?.done ?? 0;
         const lastWeek = stats.tasksByWeek[stats.tasksByWeek.length - 2]?.done ?? 0;
-        const met = stats.habits.filter((h) => h.target && h.done >= h.target).length;
+        const targeted = stats.habits.filter((h) => h.target !== null && h.target > 0);
+        const met = targeted.filter((h) => h.done >= h.target!).length;
         const studied = stats.study.reduce((a, s) => a + s.done, 0);
         const studyTarget = stats.study.reduce((a, s) => a + (s.target || 0), 0);
         return (
           <Card key={c} title="This week">
             <div className="grid grid-cols-2 gap-4">
               <Big value={thisWeek} label={`tasks done (last week ${lastWeek})`} />
-              <Big value={`${met}/${stats.habits.length}`} label="habits at target" />
+              <Big value={`${met}/${targeted.length}`} label="habits at target" />
               <Big value={studyTarget ? `${studied}/${studyTarget}` : studied} label="study sessions" />
               {stats.inbox && <Big value={stats.inbox.tasks + stats.inbox.notes} label="in the inbox" />}
             </div>
@@ -370,40 +445,66 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
   return (
     <div className="min-h-screen bg-zinc-950 text-white p-3">
       <div className={`grid gap-3 ${show.length > 1 ? 'sm:grid-cols-2' : ''}`}>{show.map(card)}</div>
-      <div className="text-xs text-zinc-500 mt-2 flex flex-wrap gap-x-3 gap-y-1 items-center">
+      <div className="text-xs text-zinc-400 mt-2 flex flex-wrap gap-x-3 gap-y-1 items-center">
         {updated && <span>From Notion · {updated}</span>}
         {syncing !== null ? (
-          <span className="text-white">Syncing from Notion… {syncing}s</span>
+          <span className="text-white" role="status" aria-live="polite">Syncing from Notion… {syncing}s</span>
         ) : loading ? (
-          <span>Checking for new numbers…</span>
+          <span role="status" aria-live="polite">Checking for new numbers…</span>
         ) : token ? (
           <button type="button" onClick={refresh} className="underline cursor-pointer hover:text-white text-zinc-300">Refresh</button>
         ) : null}
         {token && !syncToken && !setup && (
           <button type="button" onClick={() => setSetup(true)} className="underline cursor-pointer hover:text-white">Set up Refresh to sync Notion</button>
         )}
+        {token && !editingToken && note && (
+          <button type="button" onClick={() => setEditingToken(true)} className="underline cursor-pointer hover:text-white">Change token</button>
+        )}
+        {token && syncToken && !setup && note && (
+          <button type="button" onClick={() => setSetup(true)} className="underline cursor-pointer hover:text-white">Change sync token</button>
+        )}
       </div>
       {stats && stats.missing.length > 0 && (
-        <div className="text-xs text-zinc-500 mt-1">Not read on the last sync: {stats.missing.map((m) => m.split(':')[0]).join(', ')}.</div>
+        <div className="text-xs text-zinc-400 mt-1">Not read on the last sync: {stats.missing.map((m) => m.split(':')[0]).join(', ')}.</div>
       )}
-      {note && <div className="text-sm text-zinc-300 mt-2">{note}</div>}
+      {note && <div className="text-sm text-zinc-300 mt-2" role="status" aria-live="polite">{note}</div>}
       {setup && (
-        <form className="text-xs text-zinc-400 mt-2 flex gap-2 items-center flex-wrap" onSubmit={(e) => { e.preventDefault(); const v = new FormData(e.currentTarget).get('a'); if (v) saveSyncToken(String(v)); }}>
+        <form
+          className="text-xs text-zinc-400 mt-2 flex gap-2 items-center flex-wrap"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const v = new FormData(e.currentTarget).get('a');
+            saveSyncToken(v ? String(v) : '');
+          }}
+        >
           <span>Paste a GitHub token with Actions: Read and write on Ey3Three/focus:</span>
           <input name="a" type="password" autoComplete="off" className="bg-white/10 rounded-lg px-2 py-1 text-white w-40" aria-label="GitHub Actions token" />
           <button type="submit" className="underline text-white cursor-pointer">Save</button>
+          <button type="button" onClick={() => setSetup(false)} className="underline text-zinc-400 hover:text-white cursor-pointer">Cancel</button>
         </form>
       )}
-      {!token && (
+      {(!token || editingToken) && (
         <div className="text-xs text-zinc-400 mt-2">
-          {found ? (
+          {!token && found && !editingToken ? (
             <>To show your Extended Brain numbers,{' '}
-              <button type="button" onClick={() => connect(found)} className="underline text-white cursor-pointer">use the GitHub token saved on this device</button>.</>
+              <button type="button" onClick={() => connect(found)} className="underline text-white cursor-pointer">use the GitHub token saved on this device</button>
+              {' '}or{' '}
+              <button type="button" onClick={() => setEditingToken(true)} className="underline text-white cursor-pointer">paste a different token</button>.</>
           ) : (
-            <form className="flex gap-2 items-center flex-wrap" onSubmit={(e) => { e.preventDefault(); const v = new FormData(e.currentTarget).get('t'); if (v) connect(String(v)); }}>
+            <form
+              className="flex gap-2 items-center flex-wrap"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const v = new FormData(e.currentTarget).get('t');
+                connect(v ? String(v) : '');
+              }}
+            >
               <span>To show your Extended Brain numbers, paste a GitHub token (gist only):</span>
               <input name="t" type="password" autoComplete="off" className="bg-white/10 rounded-lg px-2 py-1 text-white w-40" aria-label="GitHub token" />
               <button type="submit" className="underline text-white cursor-pointer">Save</button>
+              {(token || found) && (
+                <button type="button" onClick={() => setEditingToken(false)} className="underline text-zinc-400 hover:text-white cursor-pointer">Cancel</button>
+              )}
             </form>
           )}
         </div>

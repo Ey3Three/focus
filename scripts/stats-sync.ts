@@ -4,7 +4,7 @@
 // numbers. Run hourly by .github/workflows/stats-sync.yml and by the charts'
 // Refresh. The reading itself lives in src/eb.ts.
 // Locally: NOTION_TOKEN=… GIST_TOKEN=… npm run stats:sync [-- --dry-run]
-import { notionClient, readAll, SECTIONS } from '../src/eb';
+import { mergeSections, notionClient, readSections, SECTIONS } from '../src/eb';
 import { findStatsGist, nyDay, readStats, writeStats } from '../src/stats';
 
 const DRY = process.argv.includes('--dry-run');
@@ -15,11 +15,12 @@ async function main() {
   if (!NOTION_TOKEN || (!GIST_TOKEN && !DRY)) throw new Error('Set NOTION_TOKEN and GIST_TOKEN.');
   const id = GIST_TOKEN ? await findStatsGist(GIST_TOKEN) : undefined;
   const before = id ? await readStats(GIST_TOKEN, id) : null;
-  const stats = await readAll(notionClient(NOTION_TOKEN), nyDay(new Date().toISOString()), before);
+  const results = await readSections(notionClient(NOTION_TOKEN), nyDay(new Date().toISOString()), SECTIONS);
+  const stats = mergeSections(before, results);
   stats.missing.forEach((m) => console.log(`Not read: ${m}`));
   if (DRY) { console.log(JSON.stringify(stats, null, 1)); return; }
-  // Nothing readable means the connection reaches none of the EB: leave the saved numbers alone and show red.
-  if (stats.missing.length >= SECTIONS.length) throw new Error('No section could be read. Connect the integration to Dashboard: i3 Brain in Notion.');
+  // Nothing readable on this run means the connection reached none of the EB: leave saved numbers alone and show red.
+  if (!results.some((r) => r.data)) throw new Error('No section could be read. Connect the integration to Dashboard: i3 Brain in Notion.');
   await writeStats(GIST_TOKEN, id, stats);
   console.log(`Done. Chart numbers ${id ? 'updated' : 'saved to a new private gist'}${stats.missing.length ? `; ${stats.missing.length} section(s) kept their last numbers` : ''}.`);
 }
