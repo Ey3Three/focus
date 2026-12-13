@@ -15,15 +15,25 @@ export async function savedToken(): Promise<string | null> {
     const dbs = indexedDB.databases ? await indexedDB.databases() : [];
     if (!dbs.some((d) => d.name === 'study')) return null;
     return await new Promise((resolve) => {
+      let settled = false;
+      const done = (val: string | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(null), 2000);
       const req = indexedDB.open('study');
-      req.onerror = () => resolve(null);
+      req.onerror = () => done(null);
+      req.onblocked = () => done(null);
       req.onsuccess = () => {
         const db = req.result;
+        if (settled) { db.close(); return; }
         try {
           const g = db.transaction('kv', 'readonly').objectStore('kv').get('settings');
-          g.onsuccess = () => { db.close(); resolve(g.result?.gistToken || null); };
-          g.onerror = () => { db.close(); resolve(null); };
-        } catch { db.close(); resolve(null); }
+          g.onsuccess = () => { db.close(); done(g.result?.gistToken || null); };
+          g.onerror = () => { db.close(); done(null); };
+        } catch { db.close(); done(null); }
       };
     });
   } catch {

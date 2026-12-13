@@ -107,26 +107,66 @@ export function countByWeek(days: string[], today: string, weeks = WEEKS): WeekC
   return out;
 }
 
+const isObj = (v: unknown): v is Record<string, any> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const isFin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const optFin = (v: unknown): number | null => (isFin(v) ? v : null);
+const optStr = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
+
 export function parseStats(text: string | null | undefined): Stats | null {
   if (!text) return null;
   try {
     const raw = JSON.parse(text);
-    if (!raw || raw.version !== 1 || typeof raw.updated !== 'string') return null;
-    const arr = (v: unknown) => (Array.isArray(v) ? v : []);
+    if (!isObj(raw) || raw.version !== 1 || typeof raw.updated !== 'string') return null;
+    const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+    const ratios = (v: unknown): Ratio[] => arr(v)
+      .filter((x): x is Record<string, any> => isObj(x) && typeof x.name === 'string' && isFin(x.done))
+      .map((x) => ({ name: x.name, done: x.done, target: optFin(x.target) }));
     return {
       version: 1,
       updated: raw.updated,
-      habits: arr(raw.habits),
-      tasksByWeek: arr(raw.tasksByWeek),
-      projects: arr(raw.projects),
-      study: arr(raw.study),
-      identities: arr(raw.identities),
-      inbox: raw.inbox && typeof raw.inbox.tasks === 'number' ? raw.inbox : null,
-      captures: arr(raw.captures),
-      closes: raw.closes && typeof raw.closes.waiting === 'number' ? { ...raw.closes, names: arr(raw.closes.names) } : null,
-      intensive: raw.intensive && typeof raw.intensive.deposits === 'number' ? raw.intensive : null,
-      money: raw.money && Array.isArray(raw.money.debts) ? raw.money : null,
-      missing: arr(raw.missing),
+      habits: ratios(raw.habits),
+      tasksByWeek: arr(raw.tasksByWeek)
+        .filter((x): x is Record<string, any> => isObj(x) && typeof x.week === 'string' && isFin(x.done))
+        .map((x) => ({ week: x.week, done: x.done })),
+      projects: arr(raw.projects)
+        .filter((x): x is Record<string, any> => isObj(x) && typeof x.name === 'string' && isFin(x.done) && isFin(x.live))
+        .map((x) => ({ name: x.name, done: x.done, live: x.live, due: optStr(x.due) })),
+      study: ratios(raw.study),
+      identities: arr(raw.identities)
+        .filter((x): x is Record<string, any> => isObj(x) && typeof x.name === 'string' && isFin(x.tasksDone) && isFin(x.tasksLive) && isFin(x.habitXp) && isFin(x.study7d))
+        .map((x) => ({ name: x.name, tasksDone: x.tasksDone, tasksLive: x.tasksLive, habitXp: x.habitXp, study7d: x.study7d })),
+      inbox: isObj(raw.inbox) && isFin(raw.inbox.tasks) && isFin(raw.inbox.notes)
+        ? { tasks: raw.inbox.tasks, notes: raw.inbox.notes }
+        : null,
+      captures: arr(raw.captures)
+        .filter((x): x is Record<string, any> => isObj(x) && typeof x.day === 'string' && isFin(x.count))
+        .map((x) => ({ day: x.day, count: x.count })),
+      closes: isObj(raw.closes) && isFin(raw.closes.waiting)
+        ? {
+          waiting: raw.closes.waiting,
+          oldest: optStr(raw.closes.oldest),
+          names: arr(raw.closes.names).filter((n): n is string => typeof n === 'string'),
+        }
+        : null,
+      intensive: isObj(raw.intensive) && isFin(raw.intensive.deposits) && isFin(raw.intensive.bedsTaken) && isFin(raw.intensive.beds)
+        ? {
+          deposits: raw.intensive.deposits,
+          bedsTaken: raw.intensive.bedsTaken,
+          beds: raw.intensive.beds,
+          start: optStr(raw.intensive.start),
+        }
+        : null,
+      money: isObj(raw.money) && Array.isArray(raw.money.debts)
+        ? {
+          debts: raw.money.debts
+            .filter((d: unknown): d is Record<string, any> => isObj(d) && typeof d.name === 'string' && isFin(d.balance) && isFin(d.start))
+            .map((d: Record<string, any>) => ({ name: d.name, balance: d.balance, start: d.start })),
+          bank: optFin(raw.money.bank),
+          committed: optFin(raw.money.committed),
+          day: optStr(raw.money.day),
+        }
+        : null,
+      missing: arr(raw.missing).filter((m): m is string => typeof m === 'string'),
     };
   } catch {
     return null;
@@ -136,7 +176,7 @@ export function parseStats(text: string | null | undefined): Stats | null {
 // ---------- GitHub gist ----------
 export class StatsError extends Error {}
 
-async function gh(token: string, path: string, init: RequestInit = {}) {
+async function gh(token: string, path: string, init: RequestInit = {}, allow404 = (init.method || 'GET').toUpperCase() === 'GET') {
   let res: Response;
   try {
     res = await fetch(`${API}${path}`, {
@@ -153,7 +193,7 @@ async function gh(token: string, path: string, init: RequestInit = {}) {
     throw new StatsError('No connection. Showing the last numbers saved here.');
   }
   if (res.status === 401) throw new StatsError('GitHub rejected the token.');
-  if (res.status === 404) return null;
+  if (res.status === 404 && allow404) return null;
   if (!res.ok) throw new StatsError(`GitHub returned ${res.status}.`);
   return res.json();
 }
@@ -172,17 +212,32 @@ export async function readStats(token: string, id: string): Promise<Stats | null
   const gist = await gh(token, `/gists/${id}`);
   const file = gist?.files?.[STATS_FILE];
   if (!file) return null;
-  const text = file.truncated ? await (await fetch(file.raw_url, { cache: 'no-store' })).text() : file.content;
-  return parseStats(text);
+  let text: string;
+  if (file.truncated) {
+    let rawRes: Response;
+    try {
+      rawRes = await fetch(file.raw_url, { cache: 'no-store' });
+    } catch {
+      throw new StatsError('No connection while reading chart numbers.');
+    }
+    if (!rawRes.ok) throw new StatsError(`GitHub returned ${rawRes.status} while reading chart numbers.`);
+    text = await rawRes.text();
+  } else {
+    text = file.content;
+  }
+  const parsed = parseStats(text);
+  if (!parsed) throw new StatsError('Chart numbers in GitHub could not be read.');
+  return parsed;
 }
 
 export async function writeStats(token: string, id: string | undefined, stats: Stats): Promise<string> {
   const files = { [STATS_FILE]: { content: JSON.stringify(stats, null, 1) } };
   if (id) {
-    await gh(token, `/gists/${id}`, { method: 'PATCH', body: JSON.stringify({ description: STATS_DESCRIPTION, files }) });
+    await gh(token, `/gists/${id}`, { method: 'PATCH', body: JSON.stringify({ description: STATS_DESCRIPTION, files }) }, false);
     return id;
   }
-  const created = await gh(token, '/gists', { method: 'POST', body: JSON.stringify({ description: STATS_DESCRIPTION, public: false, files }) });
+  const created = await gh(token, '/gists', { method: 'POST', body: JSON.stringify({ description: STATS_DESCRIPTION, public: false, files }) }, false);
+  if (!created?.id) throw new StatsError('GitHub did not return a gist ID.');
   return created.id as string;
 }
 
@@ -190,17 +245,39 @@ export async function writeStats(token: string, id: string | undefined, stats: S
 export const REPO = 'Ey3Three/focus';
 export const WORKFLOW = 'stats-sync.yml';
 
+function abortError(): Error {
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(abortError()); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function actions(token: string, path: string, init: RequestInit = {}) {
-  const res = await fetch(`${API}/repos/${REPO}/actions${path}`, {
-    cache: 'no-store',
-    ...init,
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-    },
-  }).catch(() => { throw new StatsError('No connection.'); });
+  if (init.signal?.aborted) throw abortError();
+  let res: Response;
+  try {
+    res = await fetch(`${API}/repos/${REPO}/actions${path}`, {
+      cache: 'no-store',
+      ...init,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      },
+    });
+  } catch (err) {
+    if (init.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw abortError();
+    throw new StatsError('No connection.');
+  }
   if (res.status === 401 || res.status === 403 || res.status === 404) {
     throw new StatsError('GitHub refused the sync token. It needs Actions: Read and write on Ey3Three/focus.');
   }
@@ -212,16 +289,29 @@ async function actions(token: string, path: string, init: RequestInit = {}) {
  * Starts the "Chart numbers from Notion" action and waits for it to finish.
  * `tick` gets the seconds waited so far. Resolves true when the run succeeded.
  */
-export async function runSync(token: string, tick: (secs: number) => void, timeoutSecs = 240): Promise<boolean> {
+export async function runSync(
+  token: string,
+  tick: (secs: number) => void,
+  timeoutSecs = 240,
+  signal?: AbortSignal,
+  pollMs = 3000,
+): Promise<boolean> {
   const started = Date.now();
-  await actions(token, `/workflows/${WORKFLOW}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main' }) });
+  const before = await actions(token, `/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=1`, { signal });
+  const lastId = Number(before?.workflow_runs?.[0]?.id) || 0;
+  await actions(token, `/workflows/${WORKFLOW}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main' }), signal });
+  let trackedId: number | null = null;
   for (;;) {
-    await new Promise((r) => setTimeout(r, 3000));
+    await waitMs(pollMs, signal);
     const secs = Math.round((Date.now() - started) / 1000);
     tick(secs);
     if (secs > timeoutSecs) throw new StatsError('The sync is taking longer than usual. The numbers update when it finishes.');
-    const res = await actions(token, `/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=5`);
-    const run = (res?.workflow_runs || []).find((r: any) => Date.parse(r.created_at) >= started - 10000);
+    const res = await actions(token, `/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=5`, { signal });
+    const runs: any[] = res?.workflow_runs || [];
+    const run = trackedId !== null
+      ? runs.find((r) => Number(r.id) === trackedId)
+      : runs.find((r) => Number(r.id) > lastId);
+    if (run && trackedId === null) trackedId = Number(run.id);
     if (run?.status === 'completed') return run.conclusion === 'success';
   }
 }

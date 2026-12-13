@@ -22,10 +22,16 @@ export interface Store {
 
 export const emptyStore = (): Store => ({ version: 1, sessions: {} });
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Union of both copies. A session never changes after it is saved, except to gain its Notion link. */
 export function merge(a: Store, b: Store): Store {
-  const sessions: Record<string, Session> = { ...a.sessions };
+  const sessions: Record<string, Session> = {};
+  Object.values(a.sessions).forEach((s) => {
+    if (s && typeof s.id === 'string' && !FORBIDDEN_KEYS.has(s.id)) sessions[s.id] = s;
+  });
   Object.values(b.sessions).forEach((s) => {
+    if (!s || typeof s.id !== 'string' || FORBIDDEN_KEYS.has(s.id)) return;
     const have = sessions[s.id];
     sessions[s.id] = have ? { ...have, pageId: have.pageId || s.pageId || null } : s;
   });
@@ -36,10 +42,24 @@ export function parse(text: string | null | undefined): Store | null {
   if (!text) return null;
   try {
     const raw = JSON.parse(text);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (!raw.sessions || typeof raw.sessions !== 'object' || Array.isArray(raw.sessions)) return null;
     const out = emptyStore();
-    Object.values((raw && raw.sessions) || {}).forEach((s: any) => {
-      if (s && typeof s.id === 'string' && typeof s.start === 'string' && typeof s.minutes === 'number') {
-        out.sessions[s.id] = { block: 'Deep Work', end: s.start, pageId: null, ...s };
+    Object.values(raw.sessions).forEach((s: any) => {
+      if (
+        s && typeof s === 'object' && !Array.isArray(s)
+        && typeof s.id === 'string' && s.id.length > 0 && !FORBIDDEN_KEYS.has(s.id)
+        && typeof s.start === 'string' && s.start.length > 0
+        && typeof s.minutes === 'number' && Number.isFinite(s.minutes) && s.minutes >= 0
+      ) {
+        out.sessions[s.id] = {
+          id: s.id,
+          block: typeof s.block === 'string' && s.block.trim() ? s.block : 'Deep Work',
+          start: s.start,
+          end: typeof s.end === 'string' && s.end.length > 0 ? s.end : s.start,
+          minutes: s.minutes,
+          pageId: typeof s.pageId === 'string' && s.pageId.length > 0 ? s.pageId : null,
+        };
       }
     });
     return out;
@@ -51,10 +71,11 @@ export function parse(text: string | null | undefined): Store | null {
 // ---------- GitHub gist ----------
 export class SyncError extends Error {}
 
-async function gh(token: string, path: string, init: RequestInit = {}) {
+async function gh(token: string, path: string, init: RequestInit = {}, allow404 = (init.method || 'GET').toUpperCase() === 'GET') {
   let res: Response;
   try {
     res = await fetch(`${API}${path}`, {
+      cache: 'no-store',
       ...init,
       headers: {
         Accept: 'application/vnd.github+json',
@@ -67,7 +88,7 @@ async function gh(token: string, path: string, init: RequestInit = {}) {
     throw new SyncError('No connection. Sessions are saved here and sync later.');
   }
   if (res.status === 401) throw new SyncError('GitHub rejected the token.');
-  if (res.status === 404) return null;
+  if (res.status === 404 && allow404) return null;
   if (!res.ok) throw new SyncError(`GitHub returned ${res.status}.`);
   return res.json();
 }
@@ -86,17 +107,32 @@ export async function readGist(token: string, id: string): Promise<Store | null>
   const gist = await gh(token, `/gists/${id}`);
   const file = gist?.files?.[GIST_FILE];
   if (!file) return null;
-  const text = file.truncated ? await (await fetch(file.raw_url)).text() : file.content;
-  return parse(text);
+  let text: string;
+  if (file.truncated) {
+    let rawRes: Response;
+    try {
+      rawRes = await fetch(file.raw_url, { cache: 'no-store' });
+    } catch {
+      throw new SyncError('No connection while reading saved sessions.');
+    }
+    if (!rawRes.ok) throw new SyncError(`GitHub returned ${rawRes.status} while reading saved sessions.`);
+    text = await rawRes.text();
+  } else {
+    text = file.content;
+  }
+  const parsed = parse(text);
+  if (!parsed) throw new SyncError('Saved sessions in GitHub could not be read.');
+  return parsed;
 }
 
 export async function writeGist(token: string, id: string | undefined, store: Store): Promise<string> {
   const files = { [GIST_FILE]: { content: JSON.stringify(store, null, 1) } };
   if (id) {
-    await gh(token, `/gists/${id}`, { method: 'PATCH', body: JSON.stringify({ description: GIST_DESCRIPTION, files }) });
+    await gh(token, `/gists/${id}`, { method: 'PATCH', body: JSON.stringify({ description: GIST_DESCRIPTION, files }) }, false);
     return id;
   }
-  const created = await gh(token, '/gists', { method: 'POST', body: JSON.stringify({ description: GIST_DESCRIPTION, public: false, files }) });
+  const created = await gh(token, '/gists', { method: 'POST', body: JSON.stringify({ description: GIST_DESCRIPTION, public: false, files }) }, false);
+  if (!created?.id) throw new SyncError('GitHub did not return a gist ID.');
   return created.id as string;
 }
 

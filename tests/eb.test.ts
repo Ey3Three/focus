@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { dayName, emptyStats, IDS, mergeSections, Notion, NotionError, todayLog } from '../src/eb';
+import {
+  dayName, emptyStats, ensureTodayLog, exact, IDS, mergeSections, Notion, notionClient, NotionError, readSection, todayLog,
+} from '../src/eb';
 
 describe('daily log names', () => {
   it('match the existing logs', () => {
@@ -8,8 +10,14 @@ describe('daily log names', () => {
 });
 
 describe("today's daily log", () => {
-  it('returns the existing log', async () => {
-    const n: Notion = vi.fn(async () => ({ results: [{ id: 'a' }] }));
+  it('returns the existing log and skips trashed or archived rows', async () => {
+    const n: Notion = vi.fn(async () => ({
+      results: [
+        { id: 'trashed', in_trash: true },
+        { id: 'archived', archived: true },
+        { id: 'a' },
+      ],
+    }));
     expect(await todayLog(n, '2026-12-12')).toEqual({ id: 'a' });
   });
   it('makes it from the @Today template with the habit links', async () => {
@@ -37,6 +45,15 @@ describe("today's daily log", () => {
     expect(await todayLog(n, '2026-12-12', false)).toBeNull();
     expect(n).toHaveBeenCalledTimes(1);
   });
+  it('ensureTodayLog queries only once whether creating or reusing', async () => {
+    const nExisting: Notion = vi.fn(async () => ({ results: [{ id: 'a' }] }));
+    expect(await ensureTodayLog(nExisting, '2026-12-12')).toEqual({ page: { id: 'a' }, created: false });
+    expect(nExisting).toHaveBeenCalledTimes(1);
+
+    const nCreate: Notion = vi.fn(async (path) => (path.includes('/query') ? { results: [] } : { id: 'new' }));
+    expect(await ensureTodayLog(nCreate, '2026-12-12')).toEqual({ page: { id: 'new' }, created: true });
+    expect(nCreate).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('merging sections', () => {
@@ -49,5 +66,91 @@ describe('merging sections', () => {
   it('clears a section from missing once it reads', () => {
     const before = { ...emptyStats(), missing: ['Habits: 404'] };
     expect(mergeSections(before, [{ section: 'habits', data: { habits: [] } }]).missing).toEqual([]);
+  });
+});
+
+describe('eb section readers and client', () => {
+  it('excludes trashed tasks from tasksByWeek', async () => {
+    const n: Notion = async () => ({
+      results: [
+        { id: 't1', properties: { done: { checkbox: true }, Status: { status: { name: '✅' } }, Calendar: { date: { start: '2026-12-12' } } } },
+        { id: 't2', properties: { done: { checkbox: true }, Status: { status: { name: '🗑️' } }, Calendar: { date: { start: '2026-12-12' } } } },
+      ],
+      has_more: false,
+    });
+    const res = await readSection(n, 'tasks', '2026-12-12');
+    const lastWeek = res.tasksByWeek![res.tasksByWeek!.length - 1];
+    expect(lastWeek.done).toBe(1);
+  });
+
+  it('normalizes timestamped .date.start values to NY YYYY-MM-DD', async () => {
+    const n: Notion = async (path) => {
+      if (path.includes(IDS.projects)) {
+        return {
+          results: [{ id: 'p1', properties: { Name: { title: [{ plain_text: 'Launch' }] }, due: { date: { start: '2026-12-13T03:00:00.000Z' } } } }],
+          has_more: false,
+        };
+      }
+      if (path.includes(IDS.tasks)) return { results: [], has_more: false };
+      if (path.includes(IDS.ask)) {
+        return {
+          results: [{ id: 'c1', properties: { Name: { title: [{ plain_text: 'Alex' }] }, 'Date Asked': { date: { start: '2026-12-10T02:30:00.000Z' } } } }],
+          has_more: false,
+        };
+      }
+      return { results: [], has_more: false };
+    };
+    const proj = await readSection(n, 'projects', '2026-12-12');
+    expect(proj.projects![0].due).toBe('2026-12-12');
+
+    const cls = await readSection(n, 'closes', '2026-12-12');
+    expect(cls.closes!.oldest).toBe('2026-12-09');
+  });
+
+  it('skips trashed and archived snapshots in money', async () => {
+    const n: Notion = async (path) => {
+      if (path.includes(IDS.debts)) return { results: [], has_more: false };
+      if (path.includes(IDS.snapshot)) {
+        return {
+          results: [
+            { id: 's1', in_trash: true, created_time: '2026-12-12T15:00:00.000Z', properties: { 'Bank Balance': { number: 9999 } } },
+            { id: 's2', archived: true, created_time: '2026-12-11T15:00:00.000Z', properties: { 'Bank Balance': { number: 8888 } } },
+            { id: 's3', created_time: '2026-12-10T15:00:00.000Z', properties: { 'Bank Balance': { number: 1200 }, 'Committed Next 10 Days': { number: 300 } } },
+          ],
+        };
+      }
+      return { results: [] };
+    };
+    const res = await readSection(n, 'money', '2026-12-12');
+    expect(res.money).toEqual({ debts: [], bank: 1200, committed: 300, day: '2026-12-10' });
+  });
+
+  it('URL-encodes pagination cursors in exact()', async () => {
+    const paths: string[] = [];
+    const n: Notion = async (path) => {
+      paths.push(path);
+      if (paths.length === 1) return { object: 'list', has_more: true, next_cursor: 'abc+def/1=2', property_item: { type: 'rollup', rollup: { number: 1 } } };
+      return { object: 'list', has_more: false, property_item: { type: 'rollup', rollup: { number: 5 } } };
+    };
+    const val = await exact(n, { id: 'p1', properties: { Score: { id: 'prop%id' } } }, 'Score');
+    expect(val).toBe(5);
+    expect(paths[1]).toContain('start_cursor=abc%2Bdef%2F1%3D2');
+  });
+
+  it('retries transient network errors in notionClient and throws after final attempt', async () => {
+    let calls = 0;
+    const flakyFetch = (async () => {
+      calls++;
+      if (calls < 3) throw new TypeError('network down');
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const n = notionClient('tok', flakyFetch, 1);
+    expect(await n('/test')).toEqual({ ok: true });
+    expect(calls).toBe(3);
+
+    const alwaysDown = vi.fn(async () => { throw new TypeError('still down'); }) as unknown as typeof fetch;
+    const nFail = notionClient('tok', alwaysDown, 1);
+    await expect(nFail('/test')).rejects.toThrow(NotionError);
+    expect(alwaysDown).toHaveBeenCalledTimes(4);
   });
 });
