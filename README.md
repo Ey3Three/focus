@@ -43,6 +43,30 @@ Every hour the **Chart numbers from Notion** action reads those databases (it on
 
 One-time setup: in Notion, open **Dashboard: i3 Brain**, then **••• → Connections**, and add the same connection the Log Database uses, so it can read everything above. Then run **Actions → Chart numbers from Notion → Run workflow** once.
 
+## Capture and the live relay
+
+`https://ey3three.github.io/focus/?view=capture` is the tap-to-log embed. Every tap writes to Notion right away, Notion's formulas and rollups recount, and the chart embeds on the page redraw with the sections that change.
+
+| Part | `show=` | Writes to |
+| --- | --- | --- |
+| Habits | `habits` | today's daily log: Study Block, Rehearsal, Daily Shutdown, Weekly Review |
+| Energy and mood | `checkin` | today's daily log: Energy (1 to 5), Mood |
+| Shutdown | `shutdown` | today's daily log: MVP yes or no, thankful line, Tomorrow, the four values scores, Values action |
+| Capture | `capture` | a new task in the Task Inbox, or a new note in the Notes Inbox |
+| Today's tasks | `today` | the done box on the tasks in the Today view of Tasks [EB] |
+
+Without `show=` it shows every part. Today's daily log is made from the @Today template the first time something lands on it, and every night at 12:05 am New York time, so the habit boxes always have a row.
+
+The writes go through the live relay, a Cloudflare Worker (`worker/index.ts`) that holds the Notion token, so the token never reaches the page. Each request needs the capture key. With the relay connected, **Refresh** on the charts reads Notion live through it, in seconds, and saves the numbers to the gist.
+
+One-time setup:
+
+1. A free Cloudflare account. Under **Workers & Pages**, pick the workers.dev subdomain and copy the **Account ID**.
+2. **My Profile → API Tokens → Create Token**, template **Edit Cloudflare Workers**. Copy it.
+3. Here: **Settings → Secrets and variables → Actions**, add `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `CAPTURE_KEY` (a long passphrase I make up). `NOTION_TOKEN` is already here.
+4. **Actions → Deploy the live relay → Run workflow.** It redeploys on its own whenever the relay code changes. Its address is `https://eb-relay.<subdomain>.workers.dev`.
+5. On each device, open the capture embed and enter the address and the capture key. Every embed on this site uses them.
+
 ## Commands
 
 | Command | What it does |
@@ -52,3 +76,4 @@ One-time setup: in Notion, open **Dashboard: i3 Brain**, then **••• → Co
 | `npm run lint` | Type-checks |
 | `NOTION_TOKEN=… GIST_TOKEN=… npm run notion:sync -- --dry-run` | Shows what the sync would write |
 | `NOTION_TOKEN=… npm run stats:sync -- --dry-run` | Prints the chart numbers without saving them |
+| `npx wrangler dev` | Runs the relay locally (needs `.dev.vars` with NOTION_TOKEN and CAPTURE_KEY) |

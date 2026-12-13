@@ -1,18 +1,17 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   DayCount, findStatsGist, IdentityBar, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, TZ, WeekCount,
 } from './stats';
 import { savedToken } from './token';
+import { CACHE_KEY, liveRefresh, relaySettings, statsChannel } from './live';
 
 // The Extended Brain charts. Numbers come from the private gist the stats sync
 // writes every hour, or right away from Refresh. ?show=habits,tasks picks the
 // cards a page shows; money shows only when a page asks for it.
 
 const SETTINGS_KEY = 'focus.sync.v1';
-const CACHE_KEY = 'focus.stats.v1';
 const ACTIONS_KEY = 'focus.actions.v1';
 const RED = '#D82900';
-const CHANNEL = 'eb-stats';
 export const CHARTS = ['week', 'habits', 'tasks', 'projects', 'study', 'identity', 'inbox', 'captures', 'closes', 'intensive', 'money'] as const;
 export type Chart = (typeof CHARTS)[number];
 export const DEFAULT_CHARTS: Chart[] = ['habits', 'tasks', 'projects', 'study'];
@@ -173,7 +172,6 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState<number | null>(null);
   const [setup, setSetup] = useState(false);
-  const channel = useRef<BroadcastChannel | null>(null);
 
   const load = useCallback(async (tok: string, announce = false) => {
     setLoading(true);
@@ -185,11 +183,14 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
         fresh = id ? await readStats(tok, id) : null;
       }
       if (fresh && id) {
+        // A live refresh on this device can be newer than the saved copy; keep whichever is newer.
+        const local = (() => { try { return parseStats(localStorage.getItem(CACHE_KEY)); } catch { return null; } })();
+        if (local && Date.parse(local.updated) > Date.parse(fresh.updated)) fresh = local;
         setStats(fresh);
         try { localStorage.setItem(CACHE_KEY, JSON.stringify(fresh)); } catch { /* storage unavailable */ }
         put(SETTINGS_KEY, { ...get<Settings>(SETTINGS_KEY, {}), statsGistId: id });
         setNote(null);
-        if (announce) channel.current?.postMessage('updated'); // the other embeds on this Notion page redraw too
+        if (announce) statsChannel()?.postMessage({ stats: fresh }); // the other embeds on this Notion page redraw too
       } else {
         setNote('No chart numbers yet. They show up after the first Notion stats sync runs.');
       }
@@ -205,17 +206,20 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     else savedToken().then(setFound);
   }, [token, load]);
 
-  // Fresh numbers when the page comes back to the screen, or when another embed finishes a sync.
+  // Fresh numbers when the page comes back to the screen, and new numbers from another embed on the page.
   useEffect(() => {
-    try { channel.current = new BroadcastChannel(CHANNEL); } catch { channel.current = null; }
+    const ch = statsChannel();
     const again = () => { if (document.visibilityState === 'visible' && token) load(token); };
-    const heard = () => { if (token) load(token); };
-    channel.current?.addEventListener('message', heard);
+    const heard = (e: MessageEvent) => {
+      const fresh = e.data?.stats ? parseStats(JSON.stringify(e.data.stats)) : null;
+      if (fresh) setStats(fresh);
+      else if (token) load(token);
+    };
+    ch?.addEventListener('message', heard);
     document.addEventListener('visibilitychange', again);
     return () => {
       document.removeEventListener('visibilitychange', again);
-      channel.current?.removeEventListener('message', heard);
-      channel.current?.close();
+      ch?.removeEventListener('message', heard);
     };
   }, [token, load]);
 
@@ -232,6 +236,22 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
   };
 
   const refresh = async () => {
+    if (relaySettings()) {
+      // Live: straight from Notion through the relay, in a few seconds.
+      setNote(null);
+      setSyncing(0);
+      const started = Date.now();
+      const tick = window.setInterval(() => setSyncing(Math.round((Date.now() - started) / 1000)), 500);
+      try {
+        setStats(await liveRefresh());
+      } catch (err) {
+        setNote(err instanceof Error ? err.message : 'Could not reach the relay.');
+      } finally {
+        window.clearInterval(tick);
+        setSyncing(null);
+      }
+      return;
+    }
     if (!token) return;
     if (!syncToken) { load(token); return; }
     setNote(null);
@@ -369,10 +389,10 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
           <span className="text-white">Syncing from Notion… {syncing}s</span>
         ) : loading ? (
           <span>Checking for new numbers…</span>
-        ) : token ? (
+        ) : token || relaySettings() ? (
           <button type="button" onClick={refresh} className="underline cursor-pointer hover:text-white text-zinc-300">Refresh</button>
         ) : null}
-        {token && !syncToken && !setup && (
+        {token && !syncToken && !relaySettings() && !setup && (
           <button type="button" onClick={() => setSetup(true)} className="underline cursor-pointer hover:text-white">Set up Refresh to sync Notion</button>
         )}
       </div>

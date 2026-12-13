@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import { Focus } from './Focus';
-import { Chart, CHARTS, DEFAULT_CHARTS, StatsView } from './Stats';
+import { Capture, Part, PARTS } from './Capture';
+import { Chart, CHARTS, DEFAULT_CHARTS, StatsView } from './StatsView';
 import './index.css';
 
 // ?block=Deep%20Work names the block this timer logs; each Notion page embeds its own.
@@ -13,6 +14,12 @@ const picked = asked.includes('all')
   ? CHARTS.filter((c) => c !== 'money')
   : asked.filter((s): s is Chart => (CHARTS as readonly string[]).includes(s));
 
+// ?view=capture is the tap-to-log embed; ?show=habits,shutdown picks its parts.
+const parts = asked.filter((s): s is Part => (PARTS as readonly string[]).includes(s));
+const view = params.get('view');
+
 createRoot(document.getElementById('root')!).render(
-  params.get('view') === 'stats' ? <StatsView show={picked.length ? [...picked] : DEFAULT_CHARTS} /> : <Focus block={block} />,
+  view === 'stats' ? <StatsView show={picked.length ? [...picked] : DEFAULT_CHARTS} />
+    : view === 'capture' ? <Capture show={parts.length ? parts : [...PARTS]} />
+      : <Focus block={block} />,
 );
