@@ -1,6 +1,5 @@
-// The Extended Brain in Notion: reading the chart numbers and writing what the
-// capture embed logs. Used by the hourly sync (scripts/stats-sync.ts) and by
-// the live relay (worker/index.ts), so both read and write the same way.
+// The Extended Brain in Notion: reading the chart numbers (scripts/stats-sync.ts)
+// and making each day's daily log (scripts/daily-log.ts).
 import {
   countByDay, countByWeek, Debt, IdentityBar, nyDay, ProjectBar, Ratio, readRatio, rosterCounts, shortTrack, Stats,
 } from './stats';
@@ -275,54 +274,7 @@ export async function readAll(n: Notion, today: string, before: Stats | null, se
   return mergeSections(before, read);
 }
 
-// ---------- Capture: today's daily log, tasks and notes ----------
-export interface LogState {
-  id: string;
-  day: string;
-  studyBlock: boolean; rehearsal: boolean; shutdown: boolean; weeklyReview: boolean;
-  energy: string | null; mood: string[]; mvp: string | null;
-  thankful: string; tomorrow: string;
-  growth: number | null; freedom: number | null; discipline: number | null; nonattachment: number | null; valuesAction: string;
-}
-
-/** What the capture embed can change on today's daily log, and the Notion property behind each. */
-export const LOG_FIELDS = {
-  studyBlock: { prop: 'Study Block', type: 'checkbox' },
-  rehearsal: { prop: 'Rehearsal', type: 'checkbox' },
-  shutdown: { prop: 'Daily Shutdown', type: 'checkbox' },
-  weeklyReview: { prop: 'Weekly Review', type: 'checkbox' },
-  energy: { prop: 'Energy (1–5)', type: 'select', options: ['1', '2', '3', '4', '5'] },
-  mood: { prop: 'Mood', type: 'multi_select', options: ['inspired', 'energized', 'happy', 'calm', 'uncertain', 'anxious', 'frustrated', 'tired', 'hopeless', 'angry', 'distracted'] },
-  mvp: { prop: 'MVP', type: 'mvp', options: ['Yes', 'No'] },
-  thankful: { prop: 'What is 1 thing you are thankful for today?', type: 'text' },
-  tomorrow: { prop: 'Tomorrow', type: 'text' },
-  growth: { prop: 'Personal growth (1 to 10)', type: 'score' },
-  freedom: { prop: 'Freedom (1 to 10)', type: 'score' },
-  discipline: { prop: 'Discipline (1 to 10)', type: 'score' },
-  nonattachment: { prop: 'Non-attachment (1 to 10)', type: 'score' },
-  valuesAction: { prop: 'Values action', type: 'text' },
-} as const;
-export type LogField = keyof typeof LOG_FIELDS;
-
-export function logState(p: any, day: string): LogState {
-  const pr = p.properties || {};
-  const box = (k: string) => pr[k]?.checkbox === true;
-  const val = (k: string) => (typeof pr[k]?.number === 'number' ? pr[k].number : null);
-  return {
-    id: p.id,
-    day,
-    studyBlock: box('Study Block'), rehearsal: box('Rehearsal'), shutdown: box('Daily Shutdown'), weeklyReview: box('Weekly Review'),
-    energy: pr['Energy (1–5)']?.select?.name || null,
-    mood: (pr.Mood?.multi_select || []).map((o: any) => o.name),
-    mvp: (pr.MVP?.multi_select || [])[0]?.name || null,
-    thankful: plain(pr['What is 1 thing you are thankful for today?']?.rich_text),
-    tomorrow: plain(pr.Tomorrow?.rich_text),
-    growth: val('Personal growth (1 to 10)'), freedom: val('Freedom (1 to 10)'),
-    discipline: val('Discipline (1 to 10)'), nonattachment: val('Non-attachment (1 to 10)'),
-    valuesAction: plain(pr['Values action']?.rich_text),
-  };
-}
-
+// ---------- Today's daily log ----------
 /** Today's daily log in Log Database [EB], made from the @Today template when it isn't there yet. */
 export async function todayLog(n: Notion, day: string, create = true): Promise<any | null> {
   const found = (await n(`/data_sources/${IDS.log}/query`, 'POST', {
@@ -349,90 +301,4 @@ export async function todayLog(n: Notion, day: string, create = true): Promise<a
     if (err instanceof NotionError && err.status === 400) return n('/pages', 'POST', { parent, properties });
     throw err;
   }
-}
-
-/** The Notion property value for one capture field, or an error message when the value doesn't fit. */
-export function fieldValue(field: LogField, value: unknown): { prop: string; value: unknown } | string {
-  const f = LOG_FIELDS[field] as { prop: string; type: string; options?: readonly string[] };
-  if (!f) return 'Unknown field.';
-  switch (f.type) {
-    case 'checkbox': return { prop: f.prop, value: { checkbox: value === true } };
-    case 'select':
-      if (value === null || value === '') return { prop: f.prop, value: { select: null } };
-      return f.options!.includes(String(value)) ? { prop: f.prop, value: { select: { name: String(value) } } } : 'Pick one of the options.';
-    case 'multi_select': {
-      const list = Array.isArray(value) ? value.map(String) : [];
-      return list.every((v) => f.options!.includes(v)) ? { prop: f.prop, value: { multi_select: list.map((name) => ({ name })) } } : 'Pick from the listed moods.';
-    }
-    case 'mvp':
-      if (value === null || value === '') return { prop: f.prop, value: { multi_select: [] } };
-      return f.options!.includes(String(value)) ? { prop: f.prop, value: { multi_select: [{ name: String(value) }] } } : 'Yes or No.';
-    case 'text': return { prop: f.prop, value: { rich_text: String(value ?? '') ? text(String(value)) : [] } };
-    case 'score': {
-      if (value === null || value === '') return { prop: f.prop, value: { number: null } };
-      const v = Number(value);
-      return Number.isInteger(v) && v >= 1 && v <= 10 ? { prop: f.prop, value: { number: v } } : 'A whole number from 1 to 10.';
-    }
-  }
-  return 'Unknown field.';
-}
-
-export async function setLogField(n: Notion, day: string, field: LogField, value: unknown): Promise<LogState> {
-  const v = fieldValue(field, value);
-  if (typeof v === 'string') throw new NotionError(400, v);
-  const page = await todayLog(n, day, true);
-  const updated = await n(`/pages/${page.id}`, 'PATCH', { properties: { [v.prop]: v.value } });
-  return logState(updated, day);
-}
-
-export interface TodayTask { id: string; name: string; done: boolean; mvp: boolean }
-
-/** Today's tasks, by the rules of the Today view in Tasks [EB]: due by today, in progress, or MVP, and not finished. */
-export async function todayTasks(n: Notion, day: string): Promise<TodayTask[]> {
-  const pages = await queryAll(n, IDS.tasks, {
-    filter: { and: [
-      { or: [
-        { property: 'Calendar', date: { on_or_before: day } },
-        { property: 'Status', status: { equals: '🔄' } },
-        { property: 'Type', multi_select: { contains: 'MVP' } },
-      ] },
-      { property: 'Recycle Bin', formula: { checkbox: { equals: false } } },
-      { property: 'send back to inbox', formula: { checkbox: { equals: false } } },
-      { property: 'task status', formula: { string: { does_not_contain: '✅' } } },
-    ] },
-    sorts: [{ property: 'Calendar', direction: 'ascending' }],
-  });
-  return pages.map((p) => ({
-    id: p.id,
-    name: titleOf(p, 'Task name') || 'Untitled task',
-    done: p.properties?.done?.checkbox === true,
-    mvp: (p.properties?.Type?.multi_select || []).some((o: any) => o.name === 'MVP'),
-  }));
-}
-
-export async function setTaskDone(n: Notion, id: string, done: boolean) {
-  const page = await n(`/pages/${id}`);
-  if (page.parent?.data_source_id?.replace(/-/g, '') !== IDS.tasks.replace(/-/g, '')) throw new NotionError(400, 'That page is not in Tasks [EB].');
-  await n(`/pages/${id}`, 'PATCH', { properties: { done: { checkbox: done } } });
-}
-
-/** A new task, landing in the Task Inbox (no Calendar day), with where it came from in Text. */
-export async function addTask(n: Notion, name: string) {
-  const page = await n('/pages', 'POST', {
-    parent: { type: 'data_source_id', data_source_id: IDS.tasks },
-    properties: {
-      'Task name': { title: text(name) },
-      Text: { rich_text: text('Captured from the quick-capture embed. Clarify it in the Task Inbox: tag, project, Calendar day.') },
-    },
-  });
-  return { id: page.id };
-}
-
-/** A new note, landing in the Notes Inbox (no Project, no Domain). */
-export async function addNote(n: Notion, name: string) {
-  const page = await n('/pages', 'POST', {
-    parent: { type: 'data_source_id', data_source_id: IDS.notes },
-    properties: { Name: { title: text(name) }, type: { select: { name: 'note' } } },
-  });
-  return { id: page.id };
 }

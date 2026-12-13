@@ -1,8 +1,8 @@
 // Reads the Extended Brain in Notion and writes the chart numbers into one
 // private gist (eb-stats.json), which the Stats page (?view=stats) draws.
 // It only reads Notion. A section the connection can't reach keeps its last
-// numbers. Run hourly by .github/workflows/stats-sync.yml (and by Refresh
-// when the live relay isn't set up). The reading itself lives in src/eb.ts.
+// numbers. Run hourly by .github/workflows/stats-sync.yml and by the charts'
+// Refresh. The reading itself lives in src/eb.ts.
 // Locally: NOTION_TOKEN=… GIST_TOKEN=… npm run stats:sync [-- --dry-run]
 import { notionClient, readAll, SECTIONS } from '../src/eb';
 import { findStatsGist, nyDay, readStats, writeStats } from '../src/stats';

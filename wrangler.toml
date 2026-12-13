@@ -1,8 +1,0 @@
-# The live relay (worker/index.ts). Deployed by .github/workflows/deploy-worker.yml.
-name = "eb-relay"
-main = "worker/index.ts"
-compatibility_date = "2026-12-01"
-
-[triggers]
-# 05:05 UTC is 12:05 am New York time in winter, 1:05 am in summer.
-crons = ["5 5 * * *"]

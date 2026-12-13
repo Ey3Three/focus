@@ -3,7 +3,13 @@ import {
   DayCount, findStatsGist, IdentityBar, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, TZ, WeekCount,
 } from './stats';
 import { savedToken } from './token';
-import { CACHE_KEY, liveRefresh, relaySettings, statsChannel } from './live';
+
+const CACHE_KEY = 'focus.stats.v1';
+let channel: BroadcastChannel | null = null;
+function statsChannel(): BroadcastChannel | null {
+  if (!channel) { try { channel = new BroadcastChannel('eb-stats'); } catch { channel = null; } }
+  return channel;
+}
 
 // The Extended Brain charts. Numbers come from the private gist the stats sync
 // writes every hour, or right away from Refresh. ?show=habits,tasks picks the
@@ -183,9 +189,6 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
         fresh = id ? await readStats(tok, id) : null;
       }
       if (fresh && id) {
-        // A live refresh on this device can be newer than the saved copy; keep whichever is newer.
-        const local = (() => { try { return parseStats(localStorage.getItem(CACHE_KEY)); } catch { return null; } })();
-        if (local && Date.parse(local.updated) > Date.parse(fresh.updated)) fresh = local;
         setStats(fresh);
         try { localStorage.setItem(CACHE_KEY, JSON.stringify(fresh)); } catch { /* storage unavailable */ }
         put(SETTINGS_KEY, { ...get<Settings>(SETTINGS_KEY, {}), statsGistId: id });
@@ -236,22 +239,6 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
   };
 
   const refresh = async () => {
-    if (relaySettings()) {
-      // Live: straight from Notion through the relay, in a few seconds.
-      setNote(null);
-      setSyncing(0);
-      const started = Date.now();
-      const tick = window.setInterval(() => setSyncing(Math.round((Date.now() - started) / 1000)), 500);
-      try {
-        setStats(await liveRefresh());
-      } catch (err) {
-        setNote(err instanceof Error ? err.message : 'Could not reach the relay.');
-      } finally {
-        window.clearInterval(tick);
-        setSyncing(null);
-      }
-      return;
-    }
     if (!token) return;
     if (!syncToken) { load(token); return; }
     setNote(null);
@@ -389,10 +376,10 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
           <span className="text-white">Syncing from Notion… {syncing}s</span>
         ) : loading ? (
           <span>Checking for new numbers…</span>
-        ) : token || relaySettings() ? (
+        ) : token ? (
           <button type="button" onClick={refresh} className="underline cursor-pointer hover:text-white text-zinc-300">Refresh</button>
         ) : null}
-        {token && !syncToken && !relaySettings() && !setup && (
+        {token && !syncToken && !setup && (
           <button type="button" onClick={() => setSetup(true)} className="underline cursor-pointer hover:text-white">Set up Refresh to sync Notion</button>
         )}
       </div>
