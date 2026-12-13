@@ -4,7 +4,9 @@
 // tests all use it.
 
 export const STATS_FILE = 'eb-stats.json';
+export const MONEY_FILE = 'eb-money.json';
 const STATS_DESCRIPTION = 'Extended Brain chart numbers (private, written by the Notion stats sync)';
+const MONEY_DESCRIPTION = 'Extended Brain financial numbers (private, written by the Notion stats sync)';
 const API = 'https://api.github.com';
 export const TZ = 'America/New_York';
 export const WEEKS = 8;
@@ -111,6 +113,11 @@ const isObj = (v: unknown): v is Record<string, any> => Boolean(v && typeof v ==
 const isFin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const optFin = (v: unknown): number | null => (isFin(v) ? v : null);
 const optStr = (v: unknown): string | null => (typeof v === 'string' && v.length > 0 ? v : null);
+
+/** Return a copy of `stats` with financial figures removed (for shared caches and broadcasts). */
+export function stripMoney(stats: Stats): Stats {
+  return { ...stats, money: null };
+}
 
 export function parseStats(text: string | null | undefined): Stats | null {
   if (!text) return null;
@@ -239,6 +246,11 @@ export async function writeStats(token: string, id: string | undefined, stats: S
   const created = await gh(token, '/gists', { method: 'POST', body: JSON.stringify({ description: STATS_DESCRIPTION, public: false, files }) }, false);
   if (!created?.id) throw new StatsError('GitHub did not return a gist ID.');
   return created.id as string;
+}
+
+export async function writeMoneyStats(token: string, id: string, money: Stats['money'], updated: string): Promise<void> {
+  const files = { [MONEY_FILE]: { content: JSON.stringify({ version: 1, updated, money }, null, 1) } };
+  await gh(token, `/gists/${id}`, { method: 'PATCH', body: JSON.stringify({ description: MONEY_DESCRIPTION, files }) }, false);
 }
 
 // ---------- Running the sync from the page ----------
