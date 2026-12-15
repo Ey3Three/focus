@@ -2,9 +2,12 @@
 // scripts/stats-sync.ts, kept in one private gist (eb-stats.json), and drawn
 // by the Stats page (?view=stats). Pure TypeScript: the page, the sync and the
 // tests all use it.
+import { readRaw, writeJson } from './storage';
 
 export const STATS_FILE = 'eb-stats.json';
 export const MONEY_FILE = 'eb-money.json';
+export const ACTIONS_KEY = 'focus.actions.v1';
+export const SHARED_ACTIONS_KEY = 'ey3three.actions.v1';
 const STATS_DESCRIPTION = 'Extended Brain chart numbers (private, written by the Notion stats sync)';
 const MONEY_DESCRIPTION = 'Extended Brain financial numbers (private, written by the Notion stats sync)';
 const API = 'https://api.github.com';
@@ -256,6 +259,30 @@ export async function writeMoneyStats(token: string, id: string, money: Stats['m
 // ---------- Running the sync from the page ----------
 export const REPO = 'Ey3Three/focus';
 export const WORKFLOW = 'stats-sync.yml';
+
+/** Reads a GitHub Actions token from focus.actions.v1 or the shared ey3three.actions.v1 key. */
+export function readActionsToken(): string | undefined {
+  for (const key of [ACTIONS_KEY, SHARED_ACTIONS_KEY]) {
+    const raw = readRaw(key);
+    if (!raw) continue;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'string' && parsed.trim()) return parsed.trim();
+      if (isObj(parsed) && typeof parsed.token === 'string' && parsed.token.trim()) return parsed.token.trim();
+    } catch {
+      if (raw.trim()) return raw.trim();
+    }
+  }
+  return undefined;
+}
+
+/** Saves a GitHub Actions token to both focus.actions.v1 and the shared ey3three.actions.v1 key. */
+export function saveActionsToken(token: string): void {
+  const tok = token.trim();
+  if (!tok) return;
+  writeJson(ACTIONS_KEY, { token: tok });
+  writeJson(SHARED_ACTIONS_KEY, { token: tok });
+}
 
 function abortError(): Error {
   const err = new Error('Aborted');

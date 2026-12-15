@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  DayCount, findStatsGist, IdentityBar, nyDay, parseStats, ProjectBar, Ratio, readStats, runSync, slain, Stats, StatsError, stripMoney, TZ, WeekCount,
+  fetchLiveApps, LiveApps, LiveGistIds, LiveMacros, todayFocusMinutes,
+} from './liveGists';
+import {
+  DayCount, findStatsGist, IdentityBar, nyDay, parseStats, ProjectBar, Ratio, readActionsToken, readStats, runSync,
+  saveActionsToken, slain, Stats, StatsError, stripMoney, TZ, WeekCount,
 } from './stats';
 import { readJson, readRaw, writeJson } from './storage';
+import { findGist, merge, parse as parseFocusStore, readGist } from './store';
 import { savedToken } from './token';
 
 const CACHE_KEY = 'focus.stats.v1';
+const LIVE_CACHE_KEY = 'focus.live.v1';
+const STORE_KEY = 'focus.sessions.v1';
 const VISIBILITY_COOLDOWN_MS = 30_000;
 let channel: BroadcastChannel | null = null;
 function statsChannel(): BroadcastChannel | null {
@@ -14,17 +21,34 @@ function statsChannel(): BroadcastChannel | null {
 }
 
 // The Extended Brain charts. Numbers come from the private gist the stats sync
-// writes every hour, or right away from Refresh. ?show=habits,tasks picks the
-// cards a page shows; money shows only when a page asks for it.
+// writes every hour, or right away from Refresh. Live cards (macros, today)
+// also read app gists directly. ?show=habits,tasks picks the cards a page shows;
+// money shows only when a page asks for it.
 
 const SETTINGS_KEY = 'focus.sync.v1';
-const ACTIONS_KEY = 'focus.actions.v1';
 const RED = '#D82900';
-export const CHARTS = ['week', 'habits', 'tasks', 'projects', 'study', 'identity', 'inbox', 'captures', 'closes', 'intensive', 'money'] as const;
+const APP_LINKS = [
+  { label: 'Focus', href: 'https://ey3three.github.io/focus/' },
+  { label: 'Macros', href: 'https://ey3three.github.io/macros/' },
+  { label: 'Yoga', href: 'https://ey3three.github.io/Tracker/' },
+  { label: 'Study', href: 'https://ey3three.github.io/study/' },
+] as const;
+export const CHARTS = ['today', 'macros', 'week', 'habits', 'tasks', 'projects', 'study', 'identity', 'inbox', 'captures', 'closes', 'intensive', 'money'] as const;
 export type Chart = (typeof CHARTS)[number];
 export const DEFAULT_CHARTS: Chart[] = ['habits', 'tasks', 'projects', 'study'];
 
-interface Settings { token?: string; gistId?: string; statsGistId?: string }
+interface Settings extends LiveGistIds {
+  token?: string;
+  gistId?: string;
+  statsGistId?: string;
+}
+
+interface LiveCache {
+  day?: string;
+  live?: LiveApps;
+}
+
+const EMPTY_LIVE: LiveApps = { macros: null, yoga: null, study: null };
 
 const todayNY = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
 const shortDate = (day: string) => new Date(`${nyDay(day)}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -188,8 +212,62 @@ const Identities: React.FC<{ rows: IdentityBar[] }> = ({ rows }) => (
   </ul>
 );
 
+const MacroCardBody: React.FC<{ macros: LiveMacros }> = ({ macros }) => {
+  const diff = macros.targets.kcal - macros.kcal;
+  const calStatus = diff >= 0
+    ? `${diff.toLocaleString('en-US')} left`
+    : `${Math.abs(diff).toLocaleString('en-US')} over`;
+  const rows = [
+    { name: 'Protein', val: macros.p, target: macros.targets.p },
+    { name: 'Carbs', val: macros.c, target: macros.targets.c },
+    { name: 'Fat', val: macros.f, target: macros.targets.f },
+  ];
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3 mb-3">
+        <div className="min-w-0">
+          <span className="text-3xl font-extrabold tracking-tight num">{macros.kcal.toLocaleString('en-US')}</span>
+          <span className="text-sm text-zinc-400 num"> / {macros.targets.kcal.toLocaleString('en-US')} kcal</span>
+        </div>
+        <span className={`num text-xs font-semibold shrink-0 ${diff < 0 ? 'text-amber-300' : 'text-zinc-300'}`}>{calStatus}</span>
+      </div>
+      <ul className="space-y-2.5">
+        {rows.map((r) => (
+          <li key={r.name}>
+            <div className="flex items-baseline justify-between gap-2 mb-1">
+              <span className="text-xs text-zinc-300">{r.name}</span>
+              <span className="num text-xs text-zinc-300">
+                <strong className="text-white">{r.val}g</strong> / {r.target}g
+              </span>
+            </div>
+            <Bar pct={(100 * r.val) / Math.max(1, r.target)} label={`${r.name}: ${r.val}g of ${r.target}g`} />
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap items-center justify-between gap-2 mt-3 pt-2.5 border-t border-white/10 text-xs text-zinc-400">
+        <span className="num">
+          {macros.meals} {macros.meals === 1 ? 'meal' : 'meals'}
+          {macros.weight ? ` · ${macros.weight.lb} lb (${shortDate(macros.weight.day)})` : ''}
+        </span>
+        <a
+          href="https://ey3three.github.io/macros/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline text-zinc-300 hover:text-white"
+        >
+          Macros ↗
+        </a>
+      </div>
+    </div>
+  );
+};
+
 export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
   const showMoney = show.includes('money');
+  const needsLive = show.includes('macros') || show.includes('today');
+  const needsToday = show.includes('today');
+  const needsNotion = show.some((c) => c !== 'macros');
+
   const [stats, setStats] = useState<Stats | null>(() => {
     const cached = parseStats(readRaw(CACHE_KEY));
     if (!cached) return null;
@@ -197,8 +275,14 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     if (cached.money !== null) writeJson(CACHE_KEY, safe);
     return safe;
   });
+  const [live, setLive] = useState<LiveApps>(() => {
+    const cached = readJson<LiveCache>(LIVE_CACHE_KEY, {});
+    return cached.day === todayNY() && cached.live ? cached.live : EMPTY_LIVE;
+  });
+  const [liveLoaded, setLiveLoaded] = useState(false);
+  const [focusMin, setFocusMin] = useState<number>(() => todayFocusMinutes(parseFocusStore(readRaw(STORE_KEY)), todayNY()));
   const [token, setToken] = useState<string | undefined>(() => readJson<Settings>(SETTINGS_KEY, {}).token);
-  const [syncToken, setSyncToken] = useState<string | undefined>(() => readJson<{ token?: string }>(ACTIONS_KEY, {}).token);
+  const [syncToken, setSyncToken] = useState<string | undefined>(() => readActionsToken());
   const [found, setFound] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -223,27 +307,99 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     if (!showMoney) setStats((prev) => (prev?.money ? stripMoney(prev) : prev));
   }, [showMoney]);
 
+  useEffect(() => {
+    if (!needsToday) return;
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORE_KEY) {
+        setFocusMin(todayFocusMinutes(parseFocusStore(readRaw(STORE_KEY)), todayNY()));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [needsToday]);
+
+  const loadLive = useCallback(async (tok: string) => {
+    const today = todayNY();
+    const settings = readJson<Settings>(SETTINGS_KEY, {});
+    const cachedIds: LiveGistIds = {
+      macrosGistId: settings.macrosGistId,
+      yogaGistId: settings.yogaGistId,
+      studyGistId: settings.studyGistId,
+    };
+
+    const focusTask = needsToday
+      ? (async () => {
+          const local = parseFocusStore(readRaw(STORE_KEY));
+          try {
+            let fid = settings.gistId;
+            let remote = fid ? await readGist(tok, fid) : null;
+            if (!remote) {
+              fid = await findGist(tok);
+              remote = fid ? await readGist(tok, fid) : null;
+            }
+            const merged = local && remote ? merge(local, remote) : (remote || local);
+            return { minutes: todayFocusMinutes(merged, today), gistId: fid };
+          } catch {
+            return { minutes: todayFocusMinutes(local, today), gistId: settings.gistId };
+          }
+        })()
+      : Promise.resolve(null);
+
+    const [appsRes, focusRes] = await Promise.all([
+      fetchLiveApps(tok, cachedIds, today),
+      focusTask,
+    ]);
+    if (!mounted.current) return;
+
+    setLive(appsRes.live);
+    setLiveLoaded(true);
+    writeJson(LIVE_CACHE_KEY, { day: today, live: appsRes.live });
+
+    if (focusRes) setFocusMin(focusRes.minutes);
+
+    const latest = readJson<Settings>(SETTINGS_KEY, {});
+    if (latest.token === tok) {
+      const next: Settings = { ...latest };
+      if (appsRes.ids.macrosGistId) next.macrosGistId = appsRes.ids.macrosGistId;
+      else delete next.macrosGistId;
+      if (appsRes.ids.yogaGistId) next.yogaGistId = appsRes.ids.yogaGistId;
+      else delete next.yogaGistId;
+      if (appsRes.ids.studyGistId) next.studyGistId = appsRes.ids.studyGistId;
+      else delete next.studyGistId;
+      if (focusRes?.gistId) next.gistId = focusRes.gistId;
+      writeJson(SETTINGS_KEY, next);
+    }
+  }, [needsToday]);
+
   const load = useCallback(async (tok: string, announce = false, preserveNote = false) => {
     lastLoadRef.current = Date.now();
     setLoading(true);
     try {
-      let id = readJson<Settings>(SETTINGS_KEY, {}).statsGistId;
-      let fresh = id ? await readStats(tok, id) : null;
-      if (!fresh) {
-        id = await findStatsGist(tok);
-        fresh = id ? await readStats(tok, id) : null;
-      }
-      if (!mounted.current) return;
-      if (fresh && id) {
-        const safe = stripMoney(fresh);
-        setStats(showMoney ? fresh : safe);
-        writeJson(CACHE_KEY, safe);
-        const latest = readJson<Settings>(SETTINGS_KEY, {});
-        if (latest.token === tok) writeJson(SETTINGS_KEY, { ...latest, statsGistId: id });
+      const livePromise = needsLive ? loadLive(tok).catch(() => {}) : Promise.resolve();
+      if (needsNotion) {
+        let id = readJson<Settings>(SETTINGS_KEY, {}).statsGistId;
+        let fresh = id ? await readStats(tok, id) : null;
+        if (!fresh) {
+          id = await findStatsGist(tok);
+          fresh = id ? await readStats(tok, id) : null;
+        }
+        await livePromise;
+        if (!mounted.current) return;
+        if (fresh && id) {
+          const safe = stripMoney(fresh);
+          setStats(showMoney ? fresh : safe);
+          writeJson(CACHE_KEY, safe);
+          const latest = readJson<Settings>(SETTINGS_KEY, {});
+          if (latest.token === tok) writeJson(SETTINGS_KEY, { ...latest, statsGistId: id });
+          if (!preserveNote) setNote(null);
+          if (announce) statsChannel()?.postMessage({ stats: safe }); // the other embeds on this Notion page redraw too
+        } else if (!preserveNote) {
+          setNote('No chart numbers yet. They show up after the first Notion stats sync runs.');
+        }
+      } else {
+        await livePromise;
+        if (!mounted.current) return;
         if (!preserveNote) setNote(null);
-        if (announce) statsChannel()?.postMessage({ stats: safe }); // the other embeds on this Notion page redraw too
-      } else if (!preserveNote) {
-        setNote('No chart numbers yet. They show up after the first Notion stats sync runs.');
       }
     } catch (err) {
       if (!mounted.current) return;
@@ -253,7 +409,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     } finally {
       if (mounted.current) setLoading(false);
     }
-  }, [showMoney]);
+  }, [showMoney, needsLive, needsNotion, loadLive]);
 
   useEffect(() => {
     if (token) load(token);
@@ -278,6 +434,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
           if (token) load(token);
         } else {
           setStats(safe);
+          if (needsLive && token) void loadLive(token).catch(() => {});
         }
       } else if (token) {
         load(token);
@@ -289,7 +446,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       document.removeEventListener('visibilitychange', again);
       ch?.removeEventListener('message', heard);
     };
-  }, [token, load, showMoney]);
+  }, [token, load, loadLive, needsLive, showMoney]);
 
   const connect = (value: string) => {
     const tok = value.trim();
@@ -299,7 +456,12 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     }
     const latest = readJson<Settings>(SETTINGS_KEY, {});
     const next: Settings = { ...latest, token: tok };
-    if (latest.token !== tok) delete next.statsGistId;
+    if (latest.token !== tok) {
+      delete next.statsGistId;
+      delete next.macrosGistId;
+      delete next.yogaGistId;
+      delete next.studyGistId;
+    }
     writeJson(SETTINGS_KEY, next);
     setToken(tok);
     setEditingToken(false);
@@ -311,7 +473,7 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
       setNote('Paste a GitHub Actions token before saving.');
       return;
     }
-    writeJson(ACTIONS_KEY, { token: tok });
+    saveActionsToken(tok);
     setSyncToken(tok);
     setSetup(false);
     setNote(null);
@@ -319,12 +481,13 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
 
   const refresh = async () => {
     if (!token) return;
-    if (!syncToken) { load(token); return; }
+    if (!syncToken || !needsNotion) { load(token); return; }
     syncAbortRef.current?.abort();
     const controller = new AbortController();
     syncAbortRef.current = controller;
     setNote(null);
     setSyncing(0);
+    if (needsLive) void loadLive(token).catch(() => {});
     try {
       const ok = await runSync(syncToken, (secs) => { if (mounted.current) setSyncing(secs); }, 240, controller.signal);
       if (!mounted.current || controller.signal.aborted) return;
@@ -348,6 +511,93 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     : null;
 
   const card = (c: Chart): React.ReactNode => {
+    if (c === 'macros') {
+      if (!token && !live.macros) return null;
+      return (
+        <Card key={c} title="Macros today">
+          {live.macros ? (
+            <MacroCardBody macros={live.macros} />
+          ) : liveLoaded ? (
+            <div className="flex items-center justify-between gap-2">
+              <Empty>No Macro Log gist found yet.</Empty>
+              <a
+                href="https://ey3three.github.io/macros/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs underline text-zinc-300 hover:text-white shrink-0"
+              >
+                Macros ↗
+              </a>
+            </div>
+          ) : (
+            <Empty>Loading live macros…</Empty>
+          )}
+        </Card>
+      );
+    }
+    if (c === 'today') {
+      if (!token && focusMin === 0 && !stats && !live.macros && !live.yoga && !live.study) return null;
+      const targeted = stats ? stats.habits.filter((h) => h.target !== null && h.target > 0) : [];
+      const met = targeted.filter((h) => h.done >= h.target!).length;
+      const rows = [
+        {
+          label: 'Focus',
+          value: `${focusMin} min`,
+          active: focusMin > 0,
+        },
+        {
+          label: 'Macros',
+          value: live.macros
+            ? `${live.macros.kcal.toLocaleString('en-US')}/${live.macros.targets.kcal.toLocaleString('en-US')} kcal · ${live.macros.p}/${live.macros.targets.p}g P`
+            : '—',
+          active: Boolean(live.macros && live.macros.kcal > 0),
+        },
+        {
+          label: 'Yoga',
+          value: live.yoga
+            ? `${live.yoga.loggedToday ? (live.yoga.durationToday ? `✓ ${live.yoga.durationToday} min` : '✓ Logged') : 'Not logged'} · ${live.yoga.weekCount}/5 wk`
+            : '—',
+          active: Boolean(live.yoga?.loggedToday),
+        },
+        {
+          label: 'Study',
+          value: live.study
+            ? `${live.study.reviewsToday} ${live.study.reviewsToday === 1 ? 'review' : 'reviews'}${live.study.dumpsToday > 0 ? ` · ${live.study.dumpsToday} ${live.study.dumpsToday === 1 ? 'dump' : 'dumps'}` : ''} · ${live.study.activeDays7d}/7d`
+            : '—',
+          active: Boolean(live.study && (live.study.reviewsToday > 0 || live.study.dumpsToday > 0)),
+        },
+        {
+          label: 'Habits',
+          value: stats ? `${met}/${targeted.length} at target this wk` : '—',
+          active: Boolean(stats && targeted.length > 0 && met === targeted.length),
+        },
+      ];
+      return (
+        <Card key={c} title="Today">
+          <ul className="space-y-2.5">
+            {rows.map((r) => (
+              <li key={r.label} className="flex items-baseline justify-between gap-3">
+                <span className="text-sm text-zinc-400 shrink-0">{r.label}</span>
+                <span className={`num text-sm text-right truncate ${r.active ? 'text-white font-semibold' : 'text-zinc-300'}`}>{r.value}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 mt-3 pt-2.5 border-t border-white/10 text-xs text-zinc-400">
+            {APP_LINKS.map((link) => (
+              <a
+                key={link.label}
+                href={link.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline text-zinc-300 hover:text-white"
+              >
+                {link.label} ↗
+              </a>
+            ))}
+          </div>
+        </Card>
+      );
+    }
     if (!stats) return null;
     switch (c) {
       case 'habits':
@@ -468,7 +718,8 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
     <div className="min-h-screen bg-zinc-950 text-white p-3">
       <div className={`grid gap-3 ${show.length > 1 ? 'sm:grid-cols-2' : ''}`}>{show.map(card)}</div>
       <div className="text-xs text-zinc-400 mt-2 flex flex-wrap gap-x-3 gap-y-1 items-center">
-        {updated && <span>From Notion · {updated}</span>}
+        {needsNotion && updated && <span>From Notion · {updated}</span>}
+        {!needsNotion && liveLoaded && <span>Live from GitHub Gist</span>}
         {syncing !== null ? (
           <span className="text-white" role="status" aria-live="polite">Syncing from Notion… {syncing}s</span>
         ) : loading ? (
@@ -476,17 +727,17 @@ export const StatsView: React.FC<{ show: Chart[] }> = ({ show }) => {
         ) : token ? (
           <button type="button" onClick={refresh} className="underline cursor-pointer hover:text-white text-zinc-300">Refresh</button>
         ) : null}
-        {token && !syncToken && !setup && (
+        {needsNotion && token && !syncToken && !setup && (
           <button type="button" onClick={() => setSetup(true)} className="underline cursor-pointer hover:text-white">Set up Refresh to sync Notion</button>
         )}
         {token && !editingToken && note && (
           <button type="button" onClick={() => setEditingToken(true)} className="underline cursor-pointer hover:text-white">Change token</button>
         )}
-        {token && syncToken && !setup && note && (
+        {needsNotion && token && syncToken && !setup && note && (
           <button type="button" onClick={() => setSetup(true)} className="underline cursor-pointer hover:text-white">Change sync token</button>
         )}
       </div>
-      {stats && stats.missing.length > 0 && (
+      {needsNotion && stats && stats.missing.length > 0 && (
         <div className="text-xs text-zinc-400 mt-1">Not read on the last sync: {stats.missing.map((m) => m.split(':')[0]).join(', ')}.</div>
       )}
       {note && <div className="text-sm text-zinc-300 mt-2" role="status" aria-live="polite">{note}</div>}

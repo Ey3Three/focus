@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  countByDay, countByWeek, MONEY_FILE, mondayOf, nyDay, parseStats, readRatio, readStats, rosterCounts, runSync, shortTrack, slain,
+  ACTIONS_KEY, countByDay, countByWeek, MONEY_FILE, mondayOf, nyDay, parseStats, readActionsToken, readRatio, readStats,
+  rosterCounts, runSync, saveActionsToken, SHARED_ACTIONS_KEY, shortTrack, slain,
   STATS_FILE, Stats, StatsError, stripMoney, writeMoneyStats, writeStats,
 } from '../src/stats';
 
@@ -213,5 +214,26 @@ describe('stats', () => {
     const promise = runSync('tok', () => {}, 60, controller.signal, 5000);
     setTimeout(() => controller.abort(), 10);
     await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('reads and writes shared GitHub Actions token across focus.actions.v1 and ey3three.actions.v1', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    });
+
+    expect(readActionsToken()).toBeUndefined();
+
+    // Reads from shared key when focus key is absent
+    store.set(SHARED_ACTIONS_KEY, JSON.stringify({ token: 'shared-tok' }));
+    expect(readActionsToken()).toBe('shared-tok');
+
+    // Saves to both keys
+    saveActionsToken('  new-tok  ');
+    expect(JSON.parse(store.get(ACTIONS_KEY)!)).toEqual({ token: 'new-tok' });
+    expect(JSON.parse(store.get(SHARED_ACTIONS_KEY)!)).toEqual({ token: 'new-tok' });
+    expect(readActionsToken()).toBe('new-tok');
   });
 });
