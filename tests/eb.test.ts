@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { findStudyBlockCheckbox, hasStudyReviewsOnDay } from '../scripts/notion-sync';
 import {
   dayName, emptyStats, ensureTodayLog, exact, IDS, mergeSections, Notion, notionClient, NotionError, readSection, todayLog,
 } from '../src/eb';
@@ -152,5 +153,45 @@ describe('eb section readers and client', () => {
     const nFail = notionClient('tok', alwaysDown, 1);
     await expect(nFail('/test')).rejects.toThrow(NotionError);
     expect(alwaysDown).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe('study -> Study Block habit sync helpers', () => {
+  it('detects study review events on the target NY day and ignores non-review events', () => {
+    const raw = {
+      events: [
+        { kind: 'note', note: 'dump', ts: Date.parse('2026-12-15T15:00:00.000Z') },
+        { kind: 'mark', ts: Date.parse('2026-12-15T16:00:00.000Z') },
+        // 2026-12-16T03:30Z is 2026-12-15 22:30 EST in New York
+        { id: 'rev-1', ts: Date.parse('2026-12-16T03:30:00.000Z'), grade: 3 },
+      ],
+    };
+    expect(hasStudyReviewsOnDay(raw, '2026-12-15')).toBe(true);
+    expect(hasStudyReviewsOnDay(raw, '2026-12-16')).toBe(false);
+    expect(hasStudyReviewsOnDay({ events: [{ kind: 'note', note: 'dump', ts: Date.parse('2026-12-15T15:00:00.000Z') }] }, '2026-12-15')).toBe(false);
+    expect(hasStudyReviewsOnDay(null, '2026-12-15')).toBe(false);
+  });
+
+  it('finds Study Block checkbox case-insensitively with trimming and ignores non-checkbox properties', () => {
+    expect(findStudyBlockCheckbox({
+      properties: {
+        Name: { type: 'title', title: [] },
+        '  study block ': { type: 'checkbox', checkbox: false },
+      },
+    })).toEqual({ name: '  study block ', checked: false });
+
+    expect(findStudyBlockCheckbox({
+      properties: {
+        'Study Block': { type: 'checkbox', checkbox: true },
+      },
+    })).toEqual({ name: 'Study Block', checked: true });
+
+    expect(findStudyBlockCheckbox({
+      properties: {
+        'Study Block': { type: 'rich_text', rich_text: [] },
+      },
+    })).toBeNull();
+
+    expect(findStudyBlockCheckbox(null)).toBeNull();
   });
 });
